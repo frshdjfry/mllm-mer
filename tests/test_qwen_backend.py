@@ -389,5 +389,14 @@ class QwenReviewFixesTest(QwenTestBase):
         self.assertTrue(info["dropped_incomplete_last_line"])
 
 
+class ContentInspectionMidStreamTest(unittest.TestCase):
+    def test_mid_stream_content_inspection_counts_as_rejection(self):
+        class APIError(Exception):  # stands in for the SDK's plain APIError, which has no status code
+            pass
+
+        self.assertTrue(qwen_api.is_rejection(APIError("Output data may contain inappropriate content.")))
+        self.assertFalse(qwen_api.is_rejection(APIError("Connection reset")))
+
+
 if __name__ == "__main__":
     unittest.main()
