@@ -90,3 +90,22 @@ our backend config (1024). The settings actually used are recorded per run in
 
 **Note.** The model card's own example (as quoted in our README, not rechecked) samples at temperature 0.7 and top_p
 0.9. That example is not the published default, so we don't follow it.
+
+## 2026-11-25 — Qwen runs name a dated model snapshot where one exists
+
+**Status:** agreed. The documentation and examples changed; nothing in the code enforces it.
+
+**Decision.** Request `qwen3.5-omni-plus-2026-03-15`, not `qwen3.5-omni-plus`.
+`qwen3.8-omni-flash` has no dated snapshot (models list, 2026-11-24), so it
+keeps its plain name, and its runs record the date.
+
+**Why.**
+- Model Studio's `model` field only repeats the requested name. In all 24 saved
+  EMMA answers and in a test call to the snapshot, it matched what we sent. So
+  `model_served` for Qwen is not evidence of which version answered.
+- A plain name is an alias Alibaba can point at a newer version, while a dated
+  name stays fixed, at least by name.
+- On 2026-11-25 the snapshot name answered a short text test.
+
+**Consequence.** The EMMA checks run so far used the plain name. Results from
+them and from snapshot runs may not come from the same model version.

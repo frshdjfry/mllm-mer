@@ -252,7 +252,13 @@ backends send the parts in that order.
 `--backend qwen` sends each request to a Qwen Omni model through Model
 Studio's OpenAI-compatible Chat Completions endpoint, using the same prompt
 specs, registry, artifacts and results columns as the other backends. Tested
-model IDs: `qwen3.5-omni-plus` and `qwen3.8-omni-flash`.
+model IDs: `qwen3.5-omni-plus-2026-03-15` and `qwen3.8-omni-flash`.
+
+Use dated snapshot names where they exist, e.g. `qwen3.5-omni-plus-2026-03-15`.
+The plain name `qwen3.5-omni-plus` is an alias that Alibaba can move to a newer
+version. `qwen3.8-omni-flash` has no snapshot, as of 2026-11-24: record the run
+date and treat it as possibly changing. To see the names your key can use, call
+the models list, which is free.
 
 Setup: `pip install "openai>=1.52" PyYAML`, then copy `.env.example` to `.env`
 (gitignored) and fill in `DASHSCOPE_API_KEY` and `QWEN_BASE_URL` (Singapore
@@ -263,7 +269,7 @@ or `.env`, never from code or the command line.
 python cli.py submit-experiment --backend qwen \
   --dataset-dir /path/to/audio \
   --prompt-spec examples/simple_prompt.yaml \
-  --model qwen3.5-omni-plus \
+  --model qwen3.5-omni-plus-2026-03-15 \
   --trials 1 --seed 0
 python cli.py collect-results
 ```
@@ -294,7 +300,10 @@ How it differs from Gemini:
 - `max_tokens` and `enable_thinking` are not sent. `qwen3.8-omni-flash` then
   thinks before answering (its reasoning text is kept in `raw_output.jsonl`
   under `qwen.reasoning` and costs output tokens); `qwen3.5-omni-plus` does not.
-- `model_served` is the model name Model Studio returned for each answer;
+- `model_served` is the model name Model Studio returned for each answer.
+  Model Studio only echoes the name requested, so this is not independent
+  evidence of which version answered (unlike Gemini's `modelVersion`). Pin a
+  snapshot name instead.
   `raw_output.jsonl` also keeps token usage, the request id, any reasoning
   text, and the settings sent (without the audio). `hardware` is
   `alibaba_hosted`; `results/run_info.json` holds SDK version and token totals.

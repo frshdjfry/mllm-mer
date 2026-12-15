@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     submit_parser.add_argument("--dataset-uri", help="[vertex] GCS dataset URI such as gs://bucket/prefix")
     submit_parser.add_argument("--dataset-dir", help="[music-flamingo, qwen] local folder of audio files")
     submit_parser.add_argument("--prompt-spec", required=True, help="Path to YAML prompt spec file")
-    submit_parser.add_argument("--model", help="[vertex] Vertex model resource name; [qwen] e.g. qwen3.5-omni-plus")
+    submit_parser.add_argument("--model", help="[vertex] Vertex model resource name; [qwen] e.g. qwen3.5-omni-plus-2026-03-15 (dated snapshot)")
     submit_parser.add_argument("--trials", required=True, type=int, help="Number of trials per file/prompt")
     submit_parser.add_argument("--output-uri-prefix", help="[vertex] GCS prefix for batch inputs/outputs")
     submit_parser.add_argument("--backend-config", help="[music-flamingo] backend config YAML (model, Slurm)")

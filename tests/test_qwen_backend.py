@@ -37,7 +37,7 @@ response_schema:
   joy: number
   sadness: number
 """
-SERVED = "qwen3.5-omni-plus-2026-03-15"
+SERVED = "qwen3.5-omni-plus-2026-03-15"  # a dated snapshot; Model Studio echoes the requested name
 FIXTURES = REPO / "tests" / "fixtures"
 GEMS_FIELDS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power",
                "sadness", "tension"]
@@ -58,7 +58,7 @@ class FakeQwen:
         audio = next(part for part in content if part["type"] == "input_audio")["input_audio"]
         heard = base64.b64decode(audio["data"].split(",", 1)[1]).decode()
         answer = {"joy": 70, "sadness": 5, "heard": heard, "seed_seen": kwargs.get("seed"), "top_p_seen": kwargs.get("top_p")}
-        return {"id": f"req-{len(self.calls)}", "model": SERVED, "finish_reason": "stop", "text": json.dumps(answer),
+        return {"id": f"req-{len(self.calls)}", "model": kwargs["model"], "finish_reason": "stop", "text": json.dumps(answer),
                 "reasoning": "", "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}
 
 
@@ -82,7 +82,7 @@ class QwenTestBase(unittest.TestCase):
     def submit(self, fake: FakeQwen, **kwargs) -> str:
         settings = {"trials": 2, "temperature": 1.0, "base_seed": 10, "top_p": 0.9, **kwargs}
         return run_submit_qwen_experiment(
-            dataset_dir=str(self.audio), prompt_spec_path=str(self.prompt), model="qwen3.5-omni-plus",
+            dataset_dir=str(self.audio), prompt_spec_path=str(self.prompt), model=SERVED,
             registry_path=self.registry, local_artifacts_root=self.artifacts,
             client=qwen_api.QwenApiClient(call=fake), **settings,
         )
@@ -130,7 +130,7 @@ class QwenBackendTest(QwenTestBase):
         experiment_id = self.submit(fake)
         self.assertEqual(len(fake.calls), 4)  # 2 files x 2 trials
         record = read_registry(self.registry)[0]
-        self.assertEqual((record.backend, record.model, record.status), ("qwen", "qwen3.5-omni-plus", "JOB_STATE_SUCCEEDED"))
+        self.assertEqual((record.backend, record.model, record.status), ("qwen", SERVED, "JOB_STATE_SUCCEEDED"))
         experiment_dir = self.artifacts / experiment_id
         spec = json.loads((experiment_dir / "experiment_spec.json").read_text())
         self.assertIn("enable_thinking", spec["unset_generation_settings"])
