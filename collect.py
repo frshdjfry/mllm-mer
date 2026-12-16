@@ -32,6 +32,10 @@ def run_collect_results(
                 from qwen_api import QwenApiClient
 
                 clients[backend] = QwenApiClient()
+            elif backend == "gpt":
+                from gpt_api import GptApiClient
+
+                clients[backend] = GptApiClient()
             else:
                 from local_backend import LocalGpuClient
 
@@ -54,11 +58,14 @@ def run_collect_results(
         update_job_status(registry_path, record.job_id, status)
 
         if not client.job_is_finished(status):
-            if status == "JOB_STATE_STOPPED":  # a Qwen run that stopped part-way: say so, don't skip silently
-                from qwen_api import OUTPUT_FILENAME as QWEN_OUTPUT, resume_command
+            if status == "JOB_STATE_STOPPED":  # a Qwen/GPT run that stopped part-way: say so, don't skip silently
+                if record.backend == "gpt":
+                    from gpt_api import OUTPUT_FILENAME as STOPPED_OUTPUT, resume_command
+                else:
+                    from qwen_api import OUTPUT_FILENAME as STOPPED_OUTPUT, resume_command
 
                 print(f"Not collected: {record.experiment_id} stopped part-way. Resume with:\n  "
-                      f"{resume_command(record.input_jsonl_uri, Path(record.output_uri_prefix) / QWEN_OUTPUT)}",
+                      f"{resume_command(record.input_jsonl_uri, Path(record.output_uri_prefix) / STOPPED_OUTPUT)}",
                       file=sys.stderr)
             continue
         if not client.job_succeeded(status):
@@ -154,6 +161,18 @@ def run_provenance(backend: str, experiment_dir: Path) -> dict[str, str]:
             "code_commit": commit,
             "hardware": "alibaba_hosted",
         }
+    if backend == "gpt":
+        commits = sorted({gpt_commit(attempt) for attempt in info.get("attempts", [])
+                          if attempt.get("answered_this_attempt", 1)})
+        if len(commits) > 1:
+            commit = f"mixed: {', '.join(commits)}; per answer in raw_output.jsonl (gpt.code_commit)"
+        return {
+            "backend": backend,
+            "model_served": "",  # read per line from the model name OpenAI returned
+            "settings_source": "as sent; see raw_output.jsonl (gpt.sent) and results/run_info.json",
+            "code_commit": commit,
+            "hardware": "openai_hosted",
+        }
     gpu = info.get("gpu")
     return {
         "backend": backend,
@@ -166,6 +185,12 @@ def run_provenance(backend: str, experiment_dir: Path) -> dict[str, str]:
 
 def qwen_commit(attempt: dict) -> str:
     from qwen_api import commit_label
+
+    return commit_label(attempt.get("code_version") or {})
+
+
+def gpt_commit(attempt: dict) -> str:
+    from gpt_api import commit_label
 
     return commit_label(attempt.get("code_version") or {})
 

@@ -361,6 +361,56 @@ How it differs from Gemini:
   text, and the settings sent (without the audio). `hardware` is
   `alibaba_hosted`; `results/run_info.json` holds SDK version and token totals.
 
+## GPT backend (OpenAI Responses API)
+
+`--backend gpt` sends each request to `gpt-6.3-astra` through OpenAI's
+Responses API (audio input for this model is Responses-only; it is not
+supported on Chat Completions), using the same prompt specs, registry,
+artifacts and results columns as the other backends.
+
+Setup: `pip install "openai>=1.52" PyYAML`, then add `OPENAI_API_KEY` to
+`.env` (gitignored; `OPENAI_BASE_URL` is optional, only needed for a
+non-default endpoint). The key is read only from the environment or `.env`,
+never from code or the command line.
+
+```bash
+python cli.py submit-experiment --backend gpt \
+  --dataset-dir /path/to/audio \
+  --prompt-spec examples/simple_prompt.yaml \
+  --model gpt-6.3-astra \
+  --trials 1 --seed 0
+python cli.py collect-results
+```
+
+How it differs from Gemini and Qwen:
+- Audio is read from a local folder and sent inline as a base64 data URL
+  (kept under 45 MiB encoded per file, below OpenAI's 50 MiB limit); nothing
+  is uploaded to OpenAI's Files API or a bucket. Supported formats: WAV, MP3,
+  M4A, WebM, Ogg, PCM (no FLAC or AAC, unlike the Qwen backend).
+- Requests run one by one at submit time, the same resumable pattern as the
+  Qwen backend: a stopped run (Ctrl-C included) leaves its registry status as
+  `JOB_STATE_STOPPED`, keeps answers so far in `raw_output.jsonl.partial`,
+  and `collect-results` prints the `python -m gpt_api run ...` command to
+  resume it without paying for answered requests again. A finished run is
+  never run again. Each attempt is kept in `run_info.json` (`attempts`); a
+  resumed run with mixed code versions shows `code_commit: mixed: ...`, with
+  each answer's own commit in `raw_output.jsonl` (`gpt.code_commit`).
+- All audio files are checked (format, size) before anything is sent. A
+  request the API rejects outright (HTTP 400/422) or completes but is
+  blocked by content filtering is logged in `results/rejected_requests.jsonl`
+  and has no results row; the run goes on, and `collect-results` warns about
+  it. If the first 3 requests are all rejected, the run stops, since that
+  points to a settings problem.
+- JSON output uses the Responses API's strict `text.format: json_schema`
+  (converted from the shared `responseSchema`), which enforces the response's
+  field names directly, unlike Qwen's `json_object` mode.
+- `seed` is never sent: the Responses API has no seed parameter. `top_p` is
+  sent only when given.
+- `model_served` is the model name OpenAI returned for each answer.
+  `raw_output.jsonl` also keeps token usage, the response id, and the
+  settings sent (without the audio). `hardware` is `openai_hosted`;
+  `results/run_info.json` holds SDK version and token totals.
+
 ## Artifacts
 
 Each experiment gets a local directory under `outputs/experiments/<experiment_id>/` with:

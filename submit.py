@@ -21,7 +21,7 @@ from request_builder import build_requests, save_request_metadata_csv, save_requ
 from schemas import BatchJobRecord, ExperimentSpec, InputRecord, utc_now_iso
 from vertex_batch import VertexBatchClient
 
-BACKENDS = ("vertex", "music-flamingo", "qwen")
+BACKENDS = ("vertex", "music-flamingo", "qwen", "gpt")
 
 
 def run_submit_experiment(
@@ -127,6 +127,42 @@ def run_submit_qwen_experiment(
         top_p=top_p,
         backend="qwen",
         client=client or QwenApiClient(),
+    )
+
+
+def run_submit_gpt_experiment(
+    dataset_dir: str,
+    prompt_spec_path: str,
+    model: str,
+    trials: int,
+    registry_path: Path,
+    local_artifacts_root: Path,
+    temperature: float = 1.0,
+    base_seed: int | None = None,
+    top_p: float | None = None,
+    client=None,
+) -> str:
+    """GPT-6.3 Astra through the OpenAI Responses API: local audio, sent inline; runs now, in this process."""
+    from gpt_api import GptApiClient
+
+    input_records = list_local_audio_records(dataset_dir)
+    return run_submit_common(
+        input_source=str(Path(dataset_dir).resolve()),
+        dataset_id=dataset_id_from_local_dir(dataset_dir),
+        input_records=input_records,
+        prompt_spec_path=prompt_spec_path,
+        model=model,
+        trials=trials,
+        output_uri_prefix="",
+        registry_path=registry_path,
+        local_artifacts_root=local_artifacts_root,
+        project="",
+        location="",
+        temperature=temperature,
+        base_seed=base_seed,
+        top_p=top_p,
+        backend="gpt",
+        client=client or GptApiClient(),
     )
 
 
@@ -282,6 +318,10 @@ def unset_generation_settings(backend: str, top_p: float | None) -> str:
         )
     if backend == "qwen":
         from qwen_api import NOT_SENT
+
+        return ("top_p, " if top_p is None else "") + NOT_SENT
+    if backend == "gpt":
+        from gpt_api import NOT_SENT
 
         return ("top_p, " if top_p is None else "") + NOT_SENT
     return "see results/run_info.json (effective_generation_config)"
