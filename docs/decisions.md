@@ -48,12 +48,25 @@ never sees it: the ID sits beside the request, not inside the message.
 
 **Decision.** A prompt-spec field `text_position` (like the existing
 `audio_position`) says whether the transcription comes before or after the
-prompt. The default is `after` (prompt first, then the transcription), which is
-what the code already does (request_builder.py:167–168). The README, which says
-the opposite, will be corrected.
+prompt. ~~The default is `after` (prompt first, then the transcription), which is
+what the code already does (request_builder.py:167–168).~~ See the revision below.
 
 **Why.** The order of the parts can change the answers, so it must be a
 recorded choice for each experiment rather than hidden in the code.
+
+**Revision (2026-12-17, same day, before any text-only run).** The default is
+`before`: the transcription comes first, then the prompt. Audio and text-only
+runs then share one rule, music first, then the question. The `after`
+default above would have put the audio first in audio runs but the
+transcription last in text-only runs, so a difference between the two could
+partly come from the order.
+- The audio default (`audio_position: before`) is unchanged, so the prelim
+  audio runs stay comparable on this point.
+- Most of Gemini's documentation examples also put the audio before the text
+  (backend audit G12).
+- This changes the code: request_builder.py:167–168 currently puts the prompt
+  first. The README already describes transcription first.
+- No text-only results existed, so this is a correction, not a deviation.
 
 ## 2026-11-25 — Answer columns get an `answer_` prefix; results gain `audio_sha256`
 
