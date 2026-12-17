@@ -4,6 +4,57 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-17 — Every model is pinned to a dated snapshot where one exists
+
+**Status:** agreed. It goes into the model registry (`config/models.yaml`) in the input refactor.
+
+**Decision.** For every model, not only Qwen (see 2026-11-25), request a dated
+snapshot name wherever the vendor offers one. Where there is none, use the plain
+name and record the run date plus anything the API reports about the version
+(e.g. Gemini's `modelVersion`). For open-weight models, pin the exact checkpoint
+revision (the Hugging Face commit).
+
+**Why.** A plain model name is an alias that the vendor can point at a newer
+version without telling us, so the same name could give different answers on
+different dates. A dated name stays fixed.
+
+**Current state (checked 2026-12-17).**
+- `qwen3.5-omni-plus-2026-03-15` is the newest Chat Completions snapshot.
+  Source: https://www.alibabacloud.com/help/en/model-studio/omni
+- `qwen3.8-omni-flash` has no snapshot.
+- Gemini 4 Hydrogen, Gemini 4 Neon and Gemini 3.5 Flash-Lite have no snapshots
+  (audit addendum 2026-12-16, N9).
+
+**Consequence.** Results from models without a snapshot can only be tied to a
+date, not to a fixed version.
+
+## 2026-12-17 — Every batch request line carries a custom ID
+
+**Status:** in the code for Gemini batches and the Qwen runner
+(request_builder.py:137, qwen_api.py). It stays in the input refactor.
+
+**Decision.** Each request line in a batch job carries a unique ID, our
+`request_id` (experiment, file, prompt and trial), in the vendor's ID field
+(`custom_id`). Answers are matched to requests by this ID only, never by their
+order.
+
+**Why.** Batch jobs can return answers in a different order from the requests.
+The ID lets us match each answer to its song, prompt and trial. The model
+never sees it: the ID sits beside the request, not inside the message.
+
+## 2026-12-17 — Text-only runs: the position of the text is set in the prompt spec
+
+**Status:** agreed. It will be built with the text-only translators (refactor C18).
+
+**Decision.** A prompt-spec field `text_position` (like the existing
+`audio_position`) says whether the transcription comes before or after the
+prompt. The default is `after` (prompt first, then the transcription), which is
+what the code already does (request_builder.py:167–168). The README, which says
+the opposite, will be corrected.
+
+**Why.** The order of the parts can change the answers, so it must be a
+recorded choice for each experiment rather than hidden in the code.
+
 ## 2026-11-25 — Answer columns get an `answer_` prefix; results gain `audio_sha256`
 
 **Status:** in the code (parser.py).
