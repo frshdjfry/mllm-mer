@@ -7,6 +7,7 @@ from pathlib import Path
 import qwen_api
 from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
+from local_backend import RunFolderClient, load_machine_config
 from model_config import load_model
 from run_experiment import (
     RunStopped,
@@ -57,11 +58,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--experiment", required=True, help="Experiment name printed by build-requests")
     run_parser.add_argument("--model", required=True, help="Model name from config/models.yaml, e.g. gemini-4-neon")
-    run_parser.add_argument("--audio-folder", default="", help="Where this model reads the audio: a local folder for Qwen, gs://bucket/folder for Gemini")
+    run_parser.add_argument("--audio-folder", default="", help="Where this model reads the audio: gs://bucket/folder for Gemini, a local folder for the others")
     run_parser.add_argument(
         "--batch-folder", default="",
         help="[Gemini] gs:// folder for the request file and answers. Needed only without audio "
         "(default: gemini-batch-runs in the audio's bucket)",
+    )
+    run_parser.add_argument(
+        "--machine-config", help="[Music Flamingo] YAML saying how to start a job on this computer "
+        "(copy config/cambridge-hpc.example.yaml)",
     )
     run_parser.add_argument("--send", action="store_true", help="Really send the requests. Without it, nothing is sent")
     add_shared_args(run_parser)
@@ -166,7 +171,14 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
 
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     try:
-        if load_model(args.model).backend == "vertex":
+        backend = load_model(args.model).backend
+        if args.machine_config and backend != "music-flamingo":
+            parser.error("--machine-config is only for Music Flamingo; remove it")
+        if backend == "music-flamingo":
+            if not args.machine_config:
+                parser.error("--machine-config is required for Music Flamingo")
+            client = RunFolderClient(load_machine_config(args.machine_config))
+        elif backend == "vertex":
             if not args.project:
                 parser.error("--project is required for Gemini, or set GOOGLE_CLOUD_PROJECT")
             client = VertexBatchClient(project=args.project, location=args.location)
@@ -180,7 +192,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
         if not args.send:
             print("\nNothing was sent. Add --send to send it.")
             return
-        if run.model.backend == "qwen":
+        if backend == "qwen" or (backend == "music-flamingo" and client.launcher == "local"):
             print(f"\nDone. {describe_result(send_run(run, client, Path(args.registry_path)))}")
             return
         folder = send_run(run, client, Path(args.registry_path), project=args.project, location=args.location)

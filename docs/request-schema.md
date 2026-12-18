@@ -5,8 +5,7 @@ Refactor item C13. Drafted 2026-12-17 from the current code (`schemas.py`
 2026-12-18 (decision in `docs/decisions.md`, same date). `neutral_requests.py`
 builds the file, `python cli.py build-requests` (`experiment.py`) makes the
 experiment folder, and `formatters.py` turns each line into a model's own format (C14).
-`python cli.py run-experiment` (`run_experiment.py`) sends it: Gemini and Qwen so far,
-Music Flamingo follows in C14b.
+`python cli.py run-experiment` (`run_experiment.py`) sends it.
 
 ## What the file is
 
@@ -144,6 +143,7 @@ outputs/
 │           ├── <model_key>__20261218T1500/
 │           │   ├── run_info.json                   model, settings sent, audio location,
 │           │   │                                   checksum check, dates, model served
+│           │   ├── machine_info.json               Music Flamingo only: GPU and software used
 │           │   ├── native_requests.jsonl
 │           │   ├── raw_output.jsonl
 │           │   └── normalised.jsonl

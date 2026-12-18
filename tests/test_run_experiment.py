@@ -186,7 +186,6 @@ class RunExperimentTest(unittest.TestCase):
         for changes, message in (
             ({"experiment_id": "other"}, "No experiment"),
             ({"model_key": "gemini-9"}, "Unknown model"),
-            ({"model_key": "music-flamingo-2601-hf"}, "Gemini and Qwen for now"),
             ({"audio_folder": ""}, "--audio-folder is required"),
             ({"audio_folder": str(self.audio)}, "must start with gs://"),
             ({"audio_folder": "gs://example-bucket/wrong"}, "missing from the bucket"),

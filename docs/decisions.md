@@ -4,10 +4,29 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — How Music Flamingo 2601 runs
+
+**Status:** in the code, tested with fakes only. Check on the first real run (C17).
+
+- **Software:** the public `transformers` package has had the model's class
+  (`MusicFlamingoForConditionalGeneration`) since version 5.5.0, and so does the
+  development version pinned in `requirements-music-flamingo.txt`. NVIDIA's own
+  copy, which the model card mentions, is not needed.
+- **Settings:** the model is given the request and nothing else. Its answer
+  length (2048) and number format (bfloat16) are the ones published with it. The
+  old runner set 1024 and bfloat16 itself.
+- **Where it runs** is in a machine config (`--machine-config`, example in
+  `config/cambridge-hpc.example.yaml`), which may not name a model: that comes
+  from `config/models.yaml` only.
+- **An answer cut off at the length limit** is marked `MAX_TOKENS` in the raw
+  output, so it can be counted later.
+- **Text-only experiments are refused** until we decide whether to do them.
+- **A run that stops cannot be resumed yet;** it has to be started again.
+
 ## 2026-12-18 — Building an experiment and sending it are two commands
 
-**Status:** agreed. `build-requests` is in the code, and `run-experiment` for
-Gemini and Qwen; Music Flamingo is next (refactor item C14b).
+**Status:** agreed and in the code for all three backends (refactor item C14b).
+Music Flamingo has only been tested with fakes; its first real run is C17.
 
 **Decision.**
 - `build-requests` makes the experiment folder and sends nothing.

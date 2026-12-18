@@ -4,6 +4,7 @@
         run_info.json          the model's settings, where the audio was, checks, job, dates
         native_requests.jsonl  exactly what was sent
         raw_output.jsonl       the model's answers
+        machine_info.json      Music Flamingo only: the GPU and software that answered
 
 Two steps. prepare_run checks everything and changes nothing. send_run makes the run
 folder and sends the requests. The command only sends when it is given --send.
@@ -12,7 +13,8 @@ Gemini answers later, as a batch job: collect-results fetches the answers. Qwen 
 straight away, one request at a time. If a Qwen run stops, resume-run continues it
 (prepare_resume, resume_run) without asking again for the answers it already has.
 
-Music Flamingo follows (refactor C14b).
+Music Flamingo runs on a GPU of ours: as a Slurm job, whose answers collect-results
+registers later, or straight away on this computer. A machine config says which.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import subprocess
 import sys
 import traceback
 from collections.abc import Iterator
@@ -36,6 +39,7 @@ from typing import Any
 import qwen_api
 from datasets import parse_gcs_uri
 from formatters import format_request
+from local_backend import RunFolderClient
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
@@ -78,9 +82,9 @@ def prepare_run(
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
     """
     model = load_model(model_key)
-    if model.backend not in ("vertex", "qwen"):
-        raise ValueError(f"run-experiment can send to Gemini and Qwen for now, not to {model_key}.")
     folder, experiment, lines = load_experiment(experiment_id, experiments_root)
+    if model.backend == "music-flamingo" and experiment["source_type"] != "audio":
+        raise ValueError("Music Flamingo has no text-only experiments yet: not decided (docs/decisions.md, 2026-12-18).")
 
     if experiment["source_type"] == "audio" and not audio_folder:
         raise ValueError("--audio-folder is required: where this model reads the audio (for Gemini, gs://...).")
@@ -211,7 +215,8 @@ def send_run(
 ) -> Path:
     """Make the run folder and send the requests. Returns the run folder.
 
-    client is the VertexBatchClient for Gemini, or the function that calls Qwen (qwen_api.CallFn).
+    client is the VertexBatchClient for Gemini, the function that calls Qwen (qwen_api.CallFn),
+    or the RunFolderClient for Music Flamingo.
     Every run is added to the registry, the list of jobs.
     """
     now = now or datetime.now(timezone.utc)
@@ -245,6 +250,9 @@ def send_run(
     save_json(info, folder / RUN_INFO)
     if run.model.backend == "qwen":
         ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, experiment)
+        return folder
+    if run.model.backend == "music-flamingo":
+        start_on_gpu(folder, run.model, client, registry_path, experiment)
         return folder
 
     remote_path = f"{run.batch_folder}/{experiment['experiment_id']}/{run_id}/{NATIVE_REQUESTS}"
@@ -291,11 +299,48 @@ def registry_record(experiment: dict[str, Any], model: ModelConfig, info: dict[s
     )
 
 
-# --- Qwen: asking one by one, and resuming ---------------------------------------
-
-
 class RunStopped(Exception):
-    """A Qwen run stopped part-way. The message says what is saved and how to continue."""
+    """A run stopped part-way. The message says what is saved and what to do next."""
+
+
+# --- Music Flamingo: on a GPU of ours ----------------------------------------------
+
+
+def start_on_gpu(
+    folder: Path, model: ModelConfig, client: RunFolderClient, registry_path: Path, experiment: dict[str, Any],
+) -> None:
+    """Submit the run as a Slurm job, or run it here and wait, as the machine config says."""
+    info = read_json(folder / RUN_INFO)
+    info["machine_config"] = client.machine
+    try:
+        job = client.submit_batch_job(
+            display_name=f"{experiment['experiment_id']}__{folder.name}", model=model.key,
+            input_jsonl_uri=str((folder / NATIVE_REQUESTS).resolve()), output_uri_prefix=str(folder.resolve()),
+        )
+    except BaseException as error:
+        info.update(status="sending failed", error=f"{type(error).__name__}: {error}")
+        save_json(info, folder / RUN_INFO)
+        if isinstance(error, subprocess.CalledProcessError):  # sbatch explains itself on stderr
+            raise ValueError(f"Slurm refused the job: {(error.stderr or '').strip() or error}") from error
+        raise
+    info.update(status=job.status, job={
+        "job_id": job.job_id, "submitted_at": job.submitted_at,
+        "input_uri": job.input_jsonl_uri, "output_uri": job.output_uri_prefix,
+    })
+    save_json(info, folder / RUN_INFO)
+    append_registry_record(registry_path, registry_record(experiment, model, info))
+    if client.launcher == "slurm":
+        return
+    # It ran here and has ended, so there is nothing for collect-results to wait for.
+    if job.status == SUCCEEDED:
+        save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
+    mark_job_collected(registry_path, job.job_id, job.status)
+    if job.status != SUCCEEDED:
+        raise RunStopped(f"The run failed after {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers. "
+                         f"The reason is in {folder / 'run_failed.txt'}")
+
+
+# --- Qwen: asking one by one, and resuming ---------------------------------------
 
 
 def ask_qwen(
@@ -409,7 +454,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     info = read_json(folder / RUN_INFO)
     model = ModelConfig(**info["model"])
     if model.backend != "qwen":
-        raise ValueError("Only Qwen runs can be resumed. Gemini runs at Google: use collect-results.")
+        raise ValueError("Only Qwen runs can be resumed. For Gemini, use collect-results; for Music Flamingo, start a new run.")
     if (folder / RAW_OUTPUT).exists():
         raise ValueError(f"{folder} is finished; there is nothing left to send.")
     audio_folder = info["audio_folder"] or ""
