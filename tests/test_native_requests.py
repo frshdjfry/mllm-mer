@@ -10,6 +10,10 @@ so the snapshots show what real runs sent. Each backend gets audio the way real
 runs give it: Gemini a gs:// Cloud Storage path, Qwen and Music Flamingo local
 file paths. Audio bytes are replaced by a placeholder, so no audio file is read.
 
+The test has two steps: make_request_lines() builds the request lines, and
+FORMATTERS turns each line into what one model receives. Both call the current
+code; the input refactor (C14) replaces what they call, not the test itself.
+
 If a change is intentional, regenerate the golden files and review the diff
 before committing:
 
@@ -66,15 +70,13 @@ response_schema:
 """,
 }
 
-# Gemini (Vertex batch) reads audio from Cloud Storage; Qwen and Music Flamingo read local files.
-GCS_AUDIO_RECORDS = [
-    InputRecord("audio", "3f9a1c7e5b2d8046", "gs://example-bucket/audio/3f9a1c7e5b2d8046.wav"),
-    InputRecord("audio", "8c1d2e3f4a5b6c7d", "gs://example-bucket/audio/8c1d2e3f4a5b6c7d.mp3"),
-]
-LOCAL_AUDIO_RECORDS = [
-    InputRecord("audio", "3f9a1c7e5b2d8046", "/data/example/3f9a1c7e5b2d8046.wav"),
-    InputRecord("audio", "8c1d2e3f4a5b6c7d", "/data/example/8c1d2e3f4a5b6c7d.mp3"),
-]
+# Where each model reads audio from: Gemini (Vertex batch) from Cloud Storage, the others from local files.
+AUDIO_FOLDERS = {
+    "gemini": "gs://example-bucket/audio",
+    "qwen": "/data/example",
+    "music_flamingo": "/data/example",
+}
+AUDIO_FILES = ["3f9a1c7e5b2d8046.wav", "8c1d2e3f4a5b6c7d.mp3"]
 TEXT_RECORDS = [InputRecord("text", "5e6f7a8b9c0d1e2f", transcription="Example transcription line.")]
 
 
@@ -96,40 +98,53 @@ def jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
 
 
+# Step 1: build the request lines.
+
+def make_request_lines(audio_folder: str) -> list[dict[str, Any]]:
+    """The shared request lines, as `submit-experiment` builds them with the CLI defaults."""
+    audio_records = [InputRecord("audio", Path(name).stem, f"{audio_folder}/{name}") for name in AUDIO_FILES]
+    lines: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, spec_text in PROMPT_SPECS.items():
+            spec_path = Path(tmp) / f"{name}.yaml"
+            spec_path.write_text(spec_text)
+            instances = expand_prompt_instances(load_prompt_spec(spec_path))
+            for source, records in (("audio", audio_records), ("text", TEXT_RECORDS)):
+                requests = build_requests(
+                    experiment_id=f"example__{name}_{source}__1700000000", dataset_id="example",
+                    model="example-model", input_records=records, prompt_instances=instances,
+                    trials=1, temperature=1.0, base_seed=None, top_p=None,
+                )
+                lines += [build_gemini_batch_request_json(request) for request in requests]
+    return lines
+
+
+# Step 2: turn one request line into what that model receives.
+
+def format_gemini(line: dict[str, Any]) -> dict[str, Any]:
+    return line  # today's request lines are already in Gemini's batch format
+
+
+def format_qwen(line: dict[str, Any]) -> dict[str, Any]:
+    with mock.patch.object(qwen_api, "audio_part", side_effect=fake_audio_part):
+        return {"custom_id": line["custom_id"], "chat_kwargs": qwen_api.request_to_chat_kwargs(line)}
+
+
+def format_music_flamingo(line: dict[str, Any]) -> dict[str, Any]:
+    conversation, temperature, seed, top_p = music_flamingo.request_to_conversation(line)
+    return {"custom_id": line["custom_id"], "conversation": conversation,
+            "temperature": temperature, "seed": seed, "top_p": top_p}
+
+
+FORMATTERS = {"gemini": format_gemini, "qwen": format_qwen, "music_flamingo": format_music_flamingo}
+
+
 class NativeRequestSnapshotTest(unittest.TestCase):
-    def batch_lines(self, audio_records: list[InputRecord]) -> list[dict[str, Any]]:
-        """The shared request lines, as `submit-experiment` builds them with the CLI defaults."""
-        lines: list[dict[str, Any]] = []
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, spec_text in PROMPT_SPECS.items():
-                spec_path = Path(tmp) / f"{name}.yaml"
-                spec_path.write_text(spec_text)
-                instances = expand_prompt_instances(load_prompt_spec(spec_path))
-                for source, records in (("audio", audio_records), ("text", TEXT_RECORDS)):
-                    requests = build_requests(
-                        experiment_id=f"example__{name}_{source}__1700000000", dataset_id="example",
-                        model="example-model", input_records=records, prompt_instances=instances,
-                        trials=1, temperature=1.0, base_seed=None, top_p=None,
-                    )
-                    lines += [build_gemini_batch_request_json(request) for request in requests]
-        return lines
-
-    def test_gemini_receives(self) -> None:
-        check_golden(self, "native_gemini.jsonl", jsonl(self.batch_lines(GCS_AUDIO_RECORDS)))
-
-    def test_qwen_receives(self) -> None:
-        with mock.patch.object(qwen_api, "audio_part", side_effect=fake_audio_part):
-            rows = [{"custom_id": line["custom_id"], "chat_kwargs": qwen_api.request_to_chat_kwargs(line)}
-                    for line in self.batch_lines(LOCAL_AUDIO_RECORDS)]
-        check_golden(self, "native_qwen.jsonl", jsonl(rows))
-
-    def test_music_flamingo_receives(self) -> None:
-        rows = []
-        for line in self.batch_lines(LOCAL_AUDIO_RECORDS):
-            conversation, temperature, seed, top_p = music_flamingo.request_to_conversation(line)
-            rows.append({"custom_id": line["custom_id"], "conversation": conversation,
-                         "temperature": temperature, "seed": seed, "top_p": top_p})
-        check_golden(self, "native_music_flamingo.jsonl", jsonl(rows))
+    def test_what_each_model_receives(self) -> None:
+        for model, format_request in FORMATTERS.items():
+            with self.subTest(model=model):
+                lines = make_request_lines(AUDIO_FOLDERS[model])
+                check_golden(self, f"native_{model}.jsonl", jsonl([format_request(line) for line in lines]))
 
 
 if __name__ == "__main__":
