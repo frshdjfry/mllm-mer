@@ -4,6 +4,31 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — Music Flamingo uses its own maximum answer length
+
+**Status:** agreed. It is in `config/models.yaml`. The runner still sends 1024
+until it reads that file (refactor item C14b).
+
+**Decision.** Send Music Flamingo no maximum answer length, so its own default
+of 2048 tokens applies (`max_new_tokens` in `generation_config.json`, revision
+`6b5be086d52f65a1e204cb0faf70bf54e2741ecd` of `nvidia/music-flamingo-2601-hf`).
+This replaces the 1024 in our backend config (see 2026-11-24, open-weight models).
+
+**Why.** 1024 was kept because we thought the model needed a value from us. It
+doesn't. Sending nothing applies the same rule to every model, and makes it less
+likely that a long answer is cut off.
+
+**Timing.** Decided before any run of this checkpoint. Earlier Music Flamingo
+runs used the original checkpoint with 1024, and were already not comparable.
+
+**Also found while checking (no decision needed).**
+- When we send no system prompt, the model's chat template adds its own, which
+  begins "You are Music Flamingo, a multimodal assistant". This is the vendor's
+  default, so we keep it; the full text is in `config/models.yaml`.
+- The chat template always puts the audio before the text. `audio_position:
+  after` therefore has no effect on Music Flamingo, in this checkpoint or the
+  original one.
+
 ## 2026-12-18 — One neutral request file per experiment, sent unchanged to every model
 
 **Status:** agreed. It will be built in the input refactor (C14). Fields,

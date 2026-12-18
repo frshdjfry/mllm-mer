@@ -1,0 +1,165 @@
+# The models we run: how to call each one, and what its vendor documents.
+#
+# Read and checked by model_config.py. One entry per model; its name (the key)
+# is what you will give to --model. Prompts and audio are not described here.
+#
+# Fields
+#   backend              which API or runner calls it: vertex, qwen or music-flamingo
+#   model_name           the exact name sent to the vendor; a dated snapshot where one exists
+#   revision             open-weight models only: the pinned Hugging Face commit
+#   tested               true once this project has had real answers from it through its API or runner
+#   settings_sent        the ONLY settings we choose ourselves. Everything else is left at the
+#                        vendor's default (docs/decisions.md, 2026-11-24)
+#   thoughts_returned    can the model return its reasoning? yes, no, or unknown
+#   documented_defaults  what the vendor says applies when we send nothing. For the record
+#                        only: these values are never sent
+#   limits               largest input the vendor accepts
+#   sources, checked     where the facts above come from, and the date we read those pages
+#
+# Write "unknown" when the docs don't say. Never guess.
+
+models:
+
+  gemini-4-hydrogen:
+    backend: vertex
+    model_name: gemini-4-hydrogen   # no dated snapshot exists
+    tested: false
+    settings_sent:
+      include_thoughts: true        # deliberate: ask for a summary of the model's reasoning
+    thoughts_returned: "yes"        # some answers may still come without any
+    documented_defaults:
+      temperature: 1.0              # fixed: other values are ignored
+      top_p: 0.95                   # fixed
+      top_k: 64                     # fixed
+      thinking: HIGH
+      max_output_tokens: 65536      # per answer, thinking included (the model page's 1,048,576 is the overall limit)
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 30240      # "approximately 8.4 hours"
+    sources:
+      - https://docs.cloud.google.com/gemini/platform/models/gemini/4-hydrogen
+      - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-hydrogen
+      - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
+    checked: 2026-12-18
+
+  gemini-4-neon:
+    backend: vertex
+    model_name: gemini-4-neon       # no dated snapshot exists
+    tested: false
+    settings_sent:
+      include_thoughts: true
+    thoughts_returned: "yes"
+    documented_defaults:
+      temperature: 1.0              # fixed
+      top_p: 0.95                   # fixed
+      top_k: 64                     # fixed
+      thinking: HIGH
+      max_output_tokens: 65536      # per answer, thinking included
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 30240
+    sources:
+      - https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon
+      - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-neon
+      - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
+    checked: 2026-12-18
+
+  gemini-3.5-flash-lite:
+    backend: vertex
+    model_name: gemini-3.5-flash-lite   # no dated snapshot exists
+    tested: false
+    settings_sent:
+      include_thoughts: true
+    thoughts_returned: "yes"
+    documented_defaults:
+      temperature: 1.0              # other values are ignored
+      top_p: 0.95
+      top_k: 64
+      thinking: MINIMAL             # much less than Gemini 4's HIGH: keep in mind when comparing them
+      max_output_tokens: 65536
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 30240
+    sources:
+      - https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-flash-lite
+      - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-5-flash-lite
+      - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
+    checked: 2026-12-18
+
+  qwen3.5-omni-plus-2026-03-15:
+    backend: qwen
+    model_name: qwen3.5-omni-plus-2026-03-15
+    tested: true
+    settings_sent: {}
+    thoughts_returned: "no"         # this model has no thinking mode
+    documented_defaults:
+      temperature: 0.7
+      top_p: 0.8
+      top_k: 20
+      presence_penalty: 1.5
+      repetition_penalty: 1.05
+      thinking: none
+      max_output_tokens: unknown    # "the model's maximum output length", with no number given
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 10800      # 3 hours
+      max_base64_bytes: 10485760    # we send audio inside the request; the encoded text must be under 10 MB
+    sources:
+      - https://www.alibabacloud.com/help/en/model-studio/omni
+      - https://www.alibabacloud.com/help/en/model-studio/qwen-omni
+      - https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions
+    checked: 2026-12-18
+
+  qwen3.8-omni-flash:
+    backend: qwen
+    model_name: qwen3.8-omni-flash  # no dated snapshot exists
+    tested: true
+    settings_sent: {}
+    thoughts_returned: "yes"        # returned without asking
+    documented_defaults:            # the values for thinking mode, which is on by default
+      temperature: 0.6
+      top_p: 0.95
+      top_k: 20
+      presence_penalty: 0.0
+      repetition_penalty: 1.05
+      thinking: xhigh
+      max_output_tokens: 131072
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 10800
+      max_base64_bytes: 10485760
+    sources:
+      - https://help.aliyun.com/en/model-studio/qwen3-8-omni-flash
+      - https://www.alibabacloud.com/help/en/model-studio/qwen-omni
+      - https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions
+    checked: 2026-12-18
+
+  music-flamingo-2601-hf:
+    backend: music-flamingo
+    model_name: nvidia/music-flamingo-2601-hf
+    revision: 6b5be086d52f65a1e204cb0faf70bf54e2741ecd
+    tested: false
+    settings_sent: {}
+    thoughts_returned: unknown      # the model card mentions reasoning but not how to get it
+    documented_defaults:
+      temperature: none             # its settings file asks for no random sampling, so none of these three apply
+      top_p: none
+      top_k: none
+      thinking: unknown
+      max_output_tokens: 2048       # max_new_tokens in its settings file
+      # Added by the model's chat template whenever we send no system prompt of our own:
+      system_prompt: >-
+        You are Music Flamingo, a multimodal assistant for language and music. On each turn you
+        receive an audio clip which contains music and optional text, you will receive at least
+        one or both; use your world knowledge and reasoning to help the user with any task.
+        Interpret the entirety of the content any input music--regardlenss of whether the user
+        calls it audio, music, or sound.
+    limits:
+      max_audio_seconds: 1200       # 20 minutes; anything longer is cut off without a warning
+      audio_first_only: true        # its chat template always puts the audio before the text,
+                                    # so audio_position: after would have no effect
+    sources:
+      - https://huggingface.co/nvidia/music-flamingo-2601-hf
+      - https://huggingface.co/nvidia/music-flamingo-2601-hf/blob/6b5be086d52f65a1e204cb0faf70bf54e2741ecd/generation_config.json
+      - https://huggingface.co/nvidia/music-flamingo-2601-hf/blob/6b5be086d52f65a1e204cb0faf70bf54e2741ecd/chat_template.jinja
+    checked: 2026-12-18
