@@ -4,6 +4,51 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — One neutral request file per experiment, sent unchanged to every model
+
+**Status:** agreed. It will be built in the input refactor (C14). Fields,
+examples and folder tree: `docs/request-schema.md`.
+
+**Decision.**
+- **One `requests.jsonl` per experiment**, one line per song × prompt
+  instance × trial, with `schema_version` on every line. It holds no model
+  name and no model settings; each model's translator adds those from the
+  model registry. The same file goes to every model.
+- **Request IDs** are `{file_id}__{prompt_instance_id}__t{trial}`, with
+  trials counted from 1. The experiment ID gets the date and time.
+- **Audio:** one master copy (on `/Data` on a CMS PC) and copies with the
+  same layout (the Cloud Storage bucket for Gemini, a GPU machine for local
+  models). Each line stores the path inside the dataset folder; each run is
+  told where that folder is. Before a run, every copy is checked against
+  the audio list's checksums, and a mismatch stops the run. Only SHA-256 is
+  stored; for the bucket, the master's MD5 is computed on the spot and
+  compared with the MD5 Cloud Storage reports.
+- **Text-only lines:** one text part, transcription first, then the prompt.
+- **Experiment folder:** `inputs/` (the prompt spec and audio list, copied
+  unchanged), `requests.jsonl`, `experiment.json` (ID, date, code commit,
+  `schema_version`, checksums, counts), and `runs/<model_key>__<date>/` for
+  each model run (`run_info.json`, native requests, raw output, normalised
+  records). `input_manifest.json`, `prompt_instances.json`,
+  `experiment_spec.json` and `request_metadata.csv` are dropped.
+
+**Why.**
+- Sending one file to every model shows that all models got the same
+  input: each run can check the file's checksum against `experiment.json`.
+- Paths inside the dataset folder let one file work on every machine;
+  checking checksums makes the copies safe to use.
+- Cloud Storage reports MD5 but not SHA-256, so comparing MD5 avoids
+  downloading every bucket file, while one stored checksum type (SHA-256,
+  as in lalm-mer-bench) keeps the records simple.
+- The dropped files repeat what `requests.jsonl` holds, so they could only
+  disagree with it. The copied inputs and the code commit are enough to
+  rebuild `requests.jsonl` exactly.
+- Model and settings belong to a run, not to the experiment, because one
+  experiment goes to several models. Run folders carry the date, so a later
+  run of the same model adds a folder instead of overwriting the first.
+
+**Not yet decided.** Where the shared results table goes (output side, D20),
+and whether the new code still reads folders in the old layout.
+
 ## 2026-12-17 — Every model is pinned to a dated snapshot where one exists
 
 **Status:** agreed. It goes into the model registry (`config/models.yaml`) in the input refactor.
