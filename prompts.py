@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import itertools
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -87,11 +86,6 @@ def expand_prompt_instances(spec: PromptSpec) -> list[PromptInstance]:
         )
 
     return instances
-
-
-def save_prompt_instances(prompt_instances: list[PromptInstance], path: Path) -> None:
-    payload = [instance.to_dict() for instance in prompt_instances]
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def render_template(template: str, variables: dict[str, str]) -> str:

@@ -1,6 +1,6 @@
 # Neutral request schema (`requests.jsonl`) and experiment folder — agreed 2026-12-18
 
-Refactor item C13. Drafted 2026-12-17 from the current code (`schemas.py`
+Refactor item C13. Drafted 2026-12-17 from the code of that time (`schemas.py`
 `RequestItem`, `request_builder.py`, `prompts.py`, `datasets.py`); agreed
 2026-12-18 (decision in `docs/decisions.md`, same date). `neutral_requests.py`
 builds the file, `python cli.py build-requests` (`experiment.py`) makes the

@@ -1,6 +1,6 @@
-prompt_id: lyrics_transcription_v1
+prompt_id: lyrics_transcription_v2
 kind: simple
-prompt_text: "Transcribe the lyrics from this audio exactly as they are sung. Return JSON only."
+prompt_text: "Transcribe the lyrics from this audio exactly as they are sung. Answer only with a JSON object with the fields 'transcription' (text) and 'confidence' (a number from 0 to 1)."
 response_schema:
   transcription: string
   confidence: number

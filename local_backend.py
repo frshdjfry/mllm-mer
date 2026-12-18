@@ -1,12 +1,11 @@
-"""Launcher for the music-flamingo backend.
+"""Starts Music Flamingo runs, as a Slurm job or on this computer's own GPU.
 
-Offers the same methods as VertexBatchClient, so submit.py and collect.py
-treat both backends alike. The runner (music_flamingo.py) is started either
-directly on this machine (`local`) or as a Slurm job (`slurm`). Cluster
-details (account, partition, modules, Python environment) come from the
-backend config file, not from code.
+Offers the same methods as VertexBatchClient, so collect.py treats every backend
+alike. The runner is music_flamingo.py. How to start a job on one computer (account,
+partition, Python environment) comes from a machine config, not from code; see
+config/cambridge-hpc.example.yaml.
 
-Job ids in the registry are `local:<output dir>` or `slurm:<job id>`.
+Job ids in the registry are `local:<run folder>` or `slurm:<job id>`.
 `collect-results` for Slurm jobs must run where `sacct` can see the job.
 """
 
@@ -16,7 +15,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -51,19 +49,16 @@ _FINISHED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED"}
 
 
 class LocalGpuClient:
-    def __init__(self, config_path: str | Path | None = None, launcher: str = "local") -> None:
-        if launcher not in {"local", "slurm"}:
-            raise ValueError(f"Unknown launcher: {launcher}")
-        self.config_path = Path(config_path).resolve() if config_path else None
-        self.launcher = launcher
+    """Starts a run folder made by run-experiment, and looks up how it is going.
+
+    machine is the machine config (load_machine_config). Looking up needs none.
+    """
+
+    def __init__(self, machine: dict[str, Any] | None = None) -> None:
+        self.machine = machine or {}
+        self.launcher = self.machine.get("launcher", "")
 
     # --- same interface as VertexBatchClient -------------------------------
-
-    def upload_file(self, local_path: Path, uri: str) -> str:
-        # Requests stay on this file system; copy only if a different path was asked for.
-        if Path(uri).resolve() != Path(local_path).resolve():
-            shutil.copyfile(local_path, uri)
-        return uri
 
     def submit_batch_job(
         self,
@@ -72,24 +67,22 @@ class LocalGpuClient:
         input_jsonl_uri: str,
         output_uri_prefix: str,
     ) -> BatchJobSubmission:
-        config = self.config()
         output_dir = Path(output_uri_prefix)
-        output_dir.mkdir(parents=True, exist_ok=True)
         submitted_at = utc_now_iso()
         if self.launcher == "local":
-            python = (config.get("local") or {}).get("python") or sys.executable
+            python = (self.machine.get("local") or {}).get("python") or sys.executable
             # Run from the repository, as the Slurm script does, so `-m music_flamingo` is found
             # whatever folder the CLI was started from.
-            hf_home = (config.get("runtime") or {}).get("hf_home")
+            hf_home = (self.machine.get("runtime") or {}).get("hf_home")
             result = subprocess.run(
-                self.runner_command(input_jsonl_uri, output_dir, python), cwd=REPO_DIR,
+                self.runner_command(output_dir, python), cwd=REPO_DIR,
                 env={**os.environ, "HF_HOME": str(hf_home)} if hf_home else None,
             )
             status = "JOB_STATE_SUCCEEDED" if result.returncode == 0 else "JOB_STATE_FAILED"
             job_id = f"local:{output_dir.resolve()}"
         else:
-            script_path = self.slurm_folder(output_dir) / "slurm_job.sh"
-            script_path.write_text(self.slurm_script(display_name, input_jsonl_uri, output_dir), encoding="utf-8")
+            script_path = output_dir / "slurm_job.sh"
+            script_path.write_text(self.slurm_script(display_name, output_dir), encoding="utf-8")
             completed = subprocess.run(
                 ["sbatch", "--parsable", str(script_path)], check=True, capture_output=True, text=True
             )
@@ -131,32 +124,12 @@ class LocalGpuClient:
 
     # --- helpers -------------------------------------------------------------
 
-    def config(self) -> dict[str, Any]:
-        from music_flamingo import load_config
+    def runner_command(self, output_dir: Path, python: str) -> list[str]:
+        return [python, "-m", "music_flamingo", "run-folder", "--run", str(output_dir.resolve())]
 
-        if self.config_path is None:
-            raise ValueError("The music-flamingo backend needs --backend-config.")
-        return load_config(self.config_path)
-
-    def slurm_folder(self, output_dir: Path) -> Path:
-        """Where the Slurm script and its log go."""
-        return output_dir.parent
-
-    def runner_command(self, input_jsonl: str | Path, output_dir: Path, python: str) -> list[str]:
-        return [
-            python, "-m", "music_flamingo", "run",
-            "--requests", str(Path(input_jsonl).resolve()),
-            "--output", str((output_dir / OUTPUT_FILENAME).resolve()),
-            "--config", str(self.config_path),
-        ]
-
-    def slurm_script(self, job_name: str, input_jsonl: str | Path, output_dir: Path) -> str:
-        config = self.config()
-        slurm = config.get("slurm") or {}
-        for key in ("account", "partition", "time", "python"):
-            if not slurm.get(key):
-                raise ValueError(f"Backend config is missing slurm.{key}")
-        log_path = (self.slurm_folder(output_dir) / "slurm-%j.out").resolve()
+    def slurm_script(self, job_name: str, output_dir: Path) -> str:
+        slurm = self.machine["slurm"]
+        log_path = (output_dir / "slurm-%j.out").resolve()
         if re.search(r"\s", str(log_path)):
             # #SBATCH lines split at spaces, so the log would go elsewhere or sbatch would reject the script.
             raise ValueError(
@@ -181,10 +154,10 @@ class LocalGpuClient:
             "set -euo pipefail",
             str(slurm.get("setup") or "").rstrip(),
         ]
-        hf_home = (config.get("runtime") or {}).get("hf_home")
+        hf_home = (self.machine.get("runtime") or {}).get("hf_home")
         if hf_home:
             lines.append(f"export HF_HOME={shlex.quote(str(hf_home))}")
-        command = self.runner_command(input_jsonl, output_dir, str(slurm["python"]))
+        command = self.runner_command(output_dir, str(slurm["python"]))
         lines += [f"cd {shlex.quote(str(REPO_DIR))}", " ".join(shlex.quote(part) for part in command), ""]
         return "\n".join(lines)
 
@@ -203,27 +176,6 @@ class LocalGpuClient:
             check=True, capture_output=True, text=True,
         )
         return parse_sacct_state(completed.stdout)
-
-
-class RunFolderClient(LocalGpuClient):
-    """Starts a run made by run-experiment: everything the runner needs is in the run folder.
-
-    The machine config says how to start a job on this computer. It says nothing about
-    the model, which comes from config/models.yaml.
-    """
-
-    def __init__(self, machine: dict[str, Any]) -> None:
-        super().__init__(launcher=machine["launcher"])
-        self.machine = machine
-
-    def config(self) -> dict[str, Any]:
-        return self.machine
-
-    def slurm_folder(self, output_dir: Path) -> Path:
-        return output_dir
-
-    def runner_command(self, input_jsonl: str | Path, output_dir: Path, python: str) -> list[str]:
-        return [python, "-m", "music_flamingo", "run-folder", "--run", str(output_dir.resolve())]
 
 
 def load_machine_config(path: str | Path) -> dict[str, Any]:

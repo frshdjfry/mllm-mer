@@ -4,6 +4,26 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — The temperature, top-p and seed options are removed (R7)
+
+**Status:** in the code (refactor items C14b and C15).
+
+**Decision.** No command can set a temperature, top-p or seed any more, for any model.
+The old submit commands are removed with them. The last version that has them is the git
+tag `old-submit-commands`.
+
+**This replaces** one line of the 2026-11-24 decision on vendor defaults, which kept
+`--temperature` and `--top-p` as explicit overrides.
+
+**Why.**
+- Gemini 4 ignores these settings, so the option would have looked as if it worked.
+- Neither a seed nor temperature 0 made answers repeatable (2026-11-24 decision).
+  Repeated trials measure the variation instead.
+- An option that exists can be used by accident. An experiment about temperature would be
+  a new decision here, and a new entry in `config/models.yaml`.
+
+**Older experiments** still collect and rebuild as before.
+
 ## 2026-12-18 — How Music Flamingo 2601 runs
 
 **Status:** in the code, tested with fakes only. Check on the first real run (C17).
@@ -300,7 +320,8 @@ without notice:
 
 **Code changes needed:**
 - `--temperature` must stop defaulting to 1.0 and must not be sent unless given.
-- `--temperature` and `--top-p` may stay as explicit overrides for experiments.
+- ~~`--temperature` and `--top-p` may stay as explicit overrides for experiments.~~
+  Replaced 2026-12-18: both are removed, see that entry.
   Any run that uses them deviates from this decision and must be logged here.
 - These are shared CLI and backend files. Make the change on top of `master`
   after the pending backend PRs are merged, not only on `qwen-backend`.

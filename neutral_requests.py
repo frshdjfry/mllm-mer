@@ -7,7 +7,7 @@ and nothing about any model: the formatters add that later.
     lines = build_request_lines(songs, load_prompt_spec("prompt.yaml"), experiment_id=..., dataset_id=...)
     save_request_lines(lines, "requests.jsonl")
 
-The CLI does not use this yet; it still uses request_builder.py (refactor C14b).
+Used by experiment.py (`cli.py build-requests`).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from typing import Any
 
 from prompts import expand_prompt_instances
 from provenance import sha256_file
-from request_builder import infer_mime_type
 from schemas import PromptSpec
 
 SCHEMA_VERSION = 1
@@ -174,3 +173,11 @@ def save_request_lines(lines: list[dict[str, Any]], path: str | Path) -> None:
     # ensure_ascii=False keeps other languages readable in the file.
     text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
     Path(path).write_text(text, encoding="utf-8")
+
+
+def infer_mime_type(audio_path: str) -> str:
+    types = {
+        ".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac",
+        ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg",
+    }
+    return types.get(PurePosixPath(audio_path.lower()).suffix, "application/octet-stream")

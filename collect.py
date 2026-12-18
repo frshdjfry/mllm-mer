@@ -7,7 +7,7 @@ from pathlib import Path
 
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
-from run_experiment import find_run_folder, resume_command as run_resume_command, save_run_output, save_run_status
+from run_experiment import find_run_folder, resume_command, save_run_output, save_run_status
 from schemas import BatchJobRecord
 from vertex_batch import VertexBatchClient
 
@@ -58,11 +58,9 @@ def run_collect_results(
         run_folder = find_run_folder(local_artifacts_root / record.experiment_id, record.job_id)
         if not client.job_is_finished(status):
             if status == "JOB_STATE_STOPPED":  # a Qwen run that stopped part-way: say so, don't skip silently
-                from qwen_api import OUTPUT_FILENAME as QWEN_OUTPUT, resume_command
-
-                command = run_resume_command(run_folder) if run_folder else resume_command(
-                    record.input_jsonl_uri, Path(record.output_uri_prefix) / QWEN_OUTPUT)
-                print(f"Not collected: {record.experiment_id} stopped part-way. Resume with:\n  {command}", file=sys.stderr)
+                how = (f"Resume with:\n  {resume_command(run_folder)}" if run_folder else
+                       "It was made with the old commands; to resume it, go back to the git tag old-submit-commands.")
+                print(f"Not collected: {record.experiment_id} stopped part-way. {how}", file=sys.stderr)
             continue
         if not client.job_succeeded(status):
             if run_folder:

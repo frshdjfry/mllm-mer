@@ -37,14 +37,14 @@ from pathlib import Path
 from typing import Any
 
 import qwen_api
-from datasets import parse_gcs_uri
 from formatters import format_request
-from local_backend import RunFolderClient
+from local_backend import LocalGpuClient
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
 from registry import append_registry_record, mark_job_collected, read_registry, update_job_status
 from schemas import BatchJobRecord, utc_now_iso
+from vertex_batch import parse_gcs_uri
 
 RUN_INFO = "run_info.json"
 NATIVE_REQUESTS = "native_requests.jsonl"
@@ -216,7 +216,7 @@ def send_run(
     """Make the run folder and send the requests. Returns the run folder.
 
     client is the VertexBatchClient for Gemini, the function that calls Qwen (qwen_api.CallFn),
-    or the RunFolderClient for Music Flamingo.
+    or the LocalGpuClient for Music Flamingo.
     Every run is added to the registry, the list of jobs.
     """
     now = now or datetime.now(timezone.utc)
@@ -307,7 +307,7 @@ class RunStopped(Exception):
 
 
 def start_on_gpu(
-    folder: Path, model: ModelConfig, client: RunFolderClient, registry_path: Path, experiment: dict[str, Any],
+    folder: Path, model: ModelConfig, client: LocalGpuClient, registry_path: Path, experiment: dict[str, Any],
 ) -> None:
     """Submit the run as a Slurm job, or run it here and wait, as the machine config says."""
     info = read_json(folder / RUN_INFO)
@@ -421,12 +421,14 @@ def only_one_at_a_time(folder: Path) -> Iterator[None]:
 
     The lock belongs to this process, so it is also freed when the process is killed.
     """
-    with (folder / RUN_INFO).open(encoding="utf-8") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError(f"{folder} is still running in another window.") from None
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
+    except BlockingIOError:
+        raise ValueError(f"{folder} is still running in another window.") from None
+    finally:
+        os.close(handle)
 
 
 @dataclass(frozen=True)
@@ -543,4 +545,7 @@ def read_json(path: Path) -> dict[str, Any]:
 
 
 def save_json(content: dict[str, Any], path: Path) -> None:
-    path.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # Swapped in when complete: a Slurm job may start, and read this, while we are still writing.
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)

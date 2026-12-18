@@ -10,7 +10,7 @@ settings from config/models.yaml. Nothing else is added or left out silently.
 audio_folder is where the dataset's audio is for this run: a gs:// address for
 Gemini, a local folder for Qwen and Music Flamingo.
 
-Used by run_experiment.py. The old submit commands still use request_builder.py (refactor C14b).
+Used by run_experiment.py.
 """
 
 from __future__ import annotations

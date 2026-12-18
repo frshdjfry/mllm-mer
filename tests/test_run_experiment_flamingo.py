@@ -27,7 +27,7 @@ import local_backend  # noqa: E402
 import music_flamingo  # noqa: E402
 from collect import run_collect_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
-from local_backend import RunFolderClient, load_machine_config  # noqa: E402
+from local_backend import LocalGpuClient, load_machine_config  # noqa: E402
 from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
 from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
@@ -78,7 +78,7 @@ class FlamingoRunTest(unittest.TestCase):
         """run stands in for subprocess.run, which would start Slurm or the model."""
         fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess)
         with mock.patch.object(local_backend, "subprocess", fake):
-            return send_run(self.prepare(), RunFolderClient(load_machine_config(config)), self.registry, now=NOW)
+            return send_run(self.prepare(), LocalGpuClient(load_machine_config(config)), self.registry, now=NOW)
 
     def info(self) -> dict:
         return json.loads((self.run_folder / "run_info.json").read_text())
