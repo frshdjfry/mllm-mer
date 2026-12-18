@@ -67,7 +67,7 @@ models:
   gemini-3.5-flash-lite:
     backend: vertex
     model_name: gemini-3.5-flash-lite   # no dated snapshot exists
-    tested: false
+    tested: true
     settings_sent:
       include_thoughts: true
     thoughts_returned: "yes"

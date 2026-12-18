@@ -1,18 +1,10 @@
-"""Snapshot ("golden") tests of what each model actually receives, before the input refactor.
+"""Snapshot ("golden") tests of what each model actually receives.
 
-tests/test_formats.py locks the shared requests.jsonl. This file goes one step
-further: it saves the native request each backend builds from those lines, i.e.
-what is sent to Gemini (the batch line), Qwen (the Chat Completions arguments)
-and Music Flamingo (the chat conversation and decoding settings).
-
-Requests are built with the CLI's defaults (temperature 1.0, no seed, no top_p),
-so the snapshots show what real runs sent. Each backend gets audio the way real
-runs give it: Gemini a gs:// Cloud Storage path, Qwen and Music Flamingo local
-file paths. Audio bytes are replaced by a placeholder, so no audio file is read.
-
-The test has two steps: make_request_lines() builds the request lines, and
-FORMATTERS turns each line into what one model receives. Both call the current
-code; the input refactor (C14) replaces what they call, not the test itself.
+tests/golden/requests.jsonl holds the shared request lines (checked by
+tests/test_neutral_requests.py). This file runs each formatter on those same lines
+and compares the result with the saved native_*.jsonl: what is sent to Gemini (the
+batch line), Qwen (the Chat Completions arguments) and Music Flamingo (the
+conversation). Audio bytes are only named, so no audio file is read.
 
 If a change is intentional, regenerate the golden files and review the diff
 before committing:
@@ -24,65 +16,40 @@ All fixtures use placeholder names and random file ids only (public repo).
 
 from __future__ import annotations
 
+import base64
+import copy
 import json
 import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-import music_flamingo  # noqa: E402
-import qwen_api  # noqa: E402
-from prompts import expand_prompt_instances, load_prompt_spec  # noqa: E402
-from request_builder import build_gemini_batch_request_json, build_requests  # noqa: E402
-from schemas import InputRecord  # noqa: E402
+from formatters import format_request  # noqa: E402
+from model_config import load_model  # noqa: E402
 
 GOLDEN = REPO / "tests" / "golden"
 UPDATE = os.environ.get("UPDATE_GOLDEN") == "1"
 
-# Same prompt specs as tests/test_formats.py: audio first (default) and audio after the text.
-PROMPT_SPECS = {
-    "simple": """prompt_id: golden_simple_v1
-kind: simple
-prompt_text: |
-  Rate how this excerpt makes you feel, from 0 to 100.
-  Return JSON with "joy" and "sadness".
-response_schema:
-  joy: number
-  sadness: number
-""",
-    "templated_textfirst": """prompt_id: golden_templated_textfirst_v1
-kind: templated
-audio_position: after
-prompt_text: |
-  Rate this felt emotion from 0 to 100: {{item}}
-variables:
-  item:
-    - joy
-    - sadness
-response_schema:
-  score: number
-""",
+# snapshot name -> (model, where it reads the audio from)
+MODELS = {
+    "gemini": ("gemini-4-hydrogen", "gs://example-bucket/audio"),
+    "qwen": ("qwen3.5-omni-plus-2026-03-15", "/data/example"),
+    "music_flamingo": ("music-flamingo-2601-hf", "/data/example"),
 }
 
-# Where each model reads audio from: Gemini (Vertex batch) from Cloud Storage, the others from local files.
-AUDIO_FOLDERS = {
-    "gemini": "gs://example-bucket/audio",
-    "qwen": "/data/example",
-    "music_flamingo": "/data/example",
-}
-AUDIO_FILES = ["3f9a1c7e5b2d8046.wav", "8c1d2e3f4a5b6c7d.mp3"]
-TEXT_RECORDS = [InputRecord("text", "5e6f7a8b9c0d1e2f", transcription="Example transcription line.")]
+
+def request_lines() -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (GOLDEN / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
-def fake_audio_part(path: str) -> dict[str, Any]:
-    """Stands in for qwen_api.audio_part: same shape, no file read, no audio bytes."""
-    return {"type": "input_audio", "input_audio": {"data": f"<audio bytes of {path}>", "format": Path(path).suffix[1:]}}
+def audio_comes_last(line: dict[str, Any]) -> bool:
+    return [part["type"] for part in line["parts"]] == ["text", "audio"]
 
 
 def check_golden(case: unittest.TestCase, name: str, actual: str) -> None:
@@ -98,53 +65,60 @@ def jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
 
 
-# Step 1: build the request lines.
-
-def make_request_lines(audio_folder: str) -> list[dict[str, Any]]:
-    """The shared request lines, as `submit-experiment` builds them with the CLI defaults."""
-    audio_records = [InputRecord("audio", Path(name).stem, f"{audio_folder}/{name}") for name in AUDIO_FILES]
-    lines: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        for name, spec_text in PROMPT_SPECS.items():
-            spec_path = Path(tmp) / f"{name}.yaml"
-            spec_path.write_text(spec_text)
-            instances = expand_prompt_instances(load_prompt_spec(spec_path))
-            for source, records in (("audio", audio_records), ("text", TEXT_RECORDS)):
-                requests = build_requests(
-                    experiment_id=f"example__{name}_{source}__1700000000", dataset_id="example",
-                    model="example-model", input_records=records, prompt_instances=instances,
-                    trials=1, temperature=1.0, base_seed=None, top_p=None,
-                )
-                lines += [build_gemini_batch_request_json(request) for request in requests]
-    return lines
-
-
-# Step 2: turn one request line into what that model receives.
-
-def format_gemini(line: dict[str, Any]) -> dict[str, Any]:
-    return line  # today's request lines are already in Gemini's batch format
-
-
-def format_qwen(line: dict[str, Any]) -> dict[str, Any]:
-    with mock.patch.object(qwen_api, "audio_part", side_effect=fake_audio_part):
-        return {"custom_id": line["custom_id"], "chat_kwargs": qwen_api.request_to_chat_kwargs(line)}
-
-
-def format_music_flamingo(line: dict[str, Any]) -> dict[str, Any]:
-    conversation, temperature, seed, top_p = music_flamingo.request_to_conversation(line)
-    return {"custom_id": line["custom_id"], "conversation": conversation,
-            "temperature": temperature, "seed": seed, "top_p": top_p}
-
-
-FORMATTERS = {"gemini": format_gemini, "qwen": format_qwen, "music_flamingo": format_music_flamingo}
-
-
 class NativeRequestSnapshotTest(unittest.TestCase):
     def test_what_each_model_receives(self) -> None:
-        for model, format_request in FORMATTERS.items():
-            with self.subTest(model=model):
-                lines = make_request_lines(AUDIO_FOLDERS[model])
-                check_golden(self, f"native_{model}.jsonl", jsonl([format_request(line) for line in lines]))
+        for name, (key, audio_folder) in MODELS.items():
+            with self.subTest(model=key):
+                model = load_model(key)
+                lines = request_lines()
+                if model.limits.get("audio_first_only"):  # refused for this model: see FormatterTest
+                    lines = [line for line in lines if not audio_comes_last(line)]
+                check_golden(self, f"native_{name}.jsonl", jsonl([format_request(line, model, audio_folder) for line in lines]))
+
+
+class FormatterTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.line = request_lines()[0]  # an audio line, audio first
+
+    def test_music_flamingo_refuses_audio_after_the_text(self) -> None:
+        late = [line for line in request_lines() if audio_comes_last(line)]
+        self.assertEqual(len(late), 4)
+        for line in late:
+            with self.assertRaisesRegex(ValueError, "audio_position: before"):
+                format_request(line, load_model("music-flamingo-2601-hf"), "/data/example")
+
+    def test_music_flamingo_refuses_its_own_audio_mark_in_the_text(self) -> None:
+        self.line["parts"][1]["text"] = "Rate this <sound>."
+        with self.assertRaisesRegex(ValueError, "<sound>"):
+            format_request(self.line, load_model("music-flamingo-2601-hf"), "/data/example")
+
+    def test_gemini_needs_a_cloud_storage_folder(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Cloud Storage"):
+            format_request(self.line, load_model("gemini-4-neon"), "/data/example")
+
+    def test_qwen_gets_the_audio_itself_when_sending(self) -> None:
+        model = load_model("qwen3.8-omni-flash")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / self.line["audio"]["path"]).write_bytes(b"sound")
+            recorded, sent = (format_request(self.line, model, tmp, include_audio=flag) for flag in (False, True))
+        audio = sent["chat_kwargs"]["messages"][0]["content"][0]["input_audio"]
+        self.assertEqual(audio["data"], "data:;base64," + base64.b64encode(b"sound").decode())
+        # The record differs from what was sent in the audio bytes only.
+        audio["data"] = recorded["chat_kwargs"]["messages"][0]["content"][0]["input_audio"]["data"]
+        self.assertEqual(recorded, sent)
+
+    def test_formatting_does_not_change_the_shared_line(self) -> None:
+        before = copy.deepcopy(self.line)
+        for key, audio_folder in MODELS.values():
+            format_request(self.line, load_model(key), audio_folder)
+        self.assertEqual(self.line, before)
+
+    def test_unknown_schema_version_or_backend_is_refused(self) -> None:
+        model = load_model("gemini-4-neon")
+        with self.assertRaisesRegex(ValueError, "backend"):
+            format_request(self.line, replace(model, backend="other"), "gs://bucket")
+        with self.assertRaisesRegex(ValueError, "schema_version"):
+            format_request({**self.line, "schema_version": 2}, model, "gs://bucket")
 
 
 if __name__ == "__main__":
