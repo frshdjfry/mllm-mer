@@ -4,6 +4,26 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — One fixed format for the audio list; what was sent is kept as JSONL
+
+**Status:** agreed. The audio list is read by `neutral_requests.py`. The record
+of what was sent comes with refactor item C14b.
+
+**Decision.**
+- lalm-mer-bench writes the audio list in one fixed CSV format: `item_id`,
+  `audio_path`, `sha256` and an optional `trials`. mllm-mer refuses any other
+  columns. Details: `docs/request-schema.md`, "Input files".
+- `native_requests.jsonl`, our record of what each model was sent, is JSONL.
+- The code that turns a request line into one model's format is called a
+  *formatter* (entries below said "translator"; the wording is updated).
+
+**Why.**
+- One fixed format means no guessing. A misspelt optional column would
+  otherwise be ignored and quietly change the number of trials.
+- Only Gemini's batch jobs need a JSONL file. We use it for every model because
+  a record needs one line per request, saved as the run goes, so a crashed run
+  keeps what it has and each line can be matched to its answer.
+
 ## 2026-12-18 — Music Flamingo uses its own maximum answer length
 
 **Status:** agreed. It is in `config/models.yaml`. The runner still sends 1024
@@ -37,7 +57,7 @@ examples and folder tree: `docs/request-schema.md`.
 **Decision.**
 - **One `requests.jsonl` per experiment**, one line per song × prompt
   instance × trial, with `schema_version` on every line. It holds no model
-  name and no model settings; each model's translator adds those from the
+  name and no model settings; each model's formatter adds those from the
   model registry. The same file goes to every model.
 - **Request IDs** are `{file_id}__{prompt_instance_id}__t{trial}`, with
   trials counted from 1. The experiment ID gets the date and time.
@@ -114,7 +134,7 @@ never sees it: the ID sits beside the request, not inside the message.
 
 ## 2026-12-17 — Text-only runs: the position of the text is set in the prompt spec
 
-**Status:** agreed. It will be built with the text-only translators (refactor C18).
+**Status:** agreed. It will be built with the text-only formatters (refactor C18).
 
 **Decision.** A prompt-spec field `text_position` (like the existing
 `audio_position`) says whether the transcription comes before or after the

@@ -39,6 +39,9 @@ def load_prompt_spec(path: str | Path) -> PromptSpec:
     audio_position = data.get("audio_position", "before")
     if audio_position not in {"before", "after"}:
         raise ValueError("audio_position must be 'before' or 'after' the prompt text.")
+    text_position = data.get("text_position", "before")
+    if text_position not in {"before", "after"}:
+        raise ValueError("text_position must be 'before' or 'after': where the transcription goes, relative to the prompt.")
 
     return PromptSpec(
         prompt_id=prompt_id,
@@ -47,6 +50,7 @@ def load_prompt_spec(path: str | Path) -> PromptSpec:
         response_schema=response_schema,
         variables={key: list(value) for key, value in variables.items()},
         audio_position=audio_position,
+        text_position=text_position,
     )
 
 

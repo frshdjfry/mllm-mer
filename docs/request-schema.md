@@ -2,14 +2,14 @@
 
 Refactor item C13. Drafted 2026-12-17 from the current code (`schemas.py`
 `RequestItem`, `request_builder.py`, `prompts.py`, `datasets.py`); agreed
-2026-12-18 (decision in `docs/decisions.md`, same date). Not in the code yet:
-the input refactor (C14) builds it.
+2026-12-18 (decision in `docs/decisions.md`, same date). `neutral_requests.py`
+builds the file (C14). The CLI still uses the old format until C14b.
 
 ## What the file is
 
 One JSON line per **song × prompt instance × trial**. It says *what* to ask
 about *which* music, and nothing about *how* a particular model is called.
-Each backend's translator (C14) turns a line into that model's native request,
+Each backend's formatter (C14) turns a line into that model's native request,
 using the model's entry in `config/models.yaml`, and writes what was actually
 sent to `native_requests.jsonl`.
 
@@ -28,11 +28,11 @@ detour.
    model then provably got the same input: `run_info.json` records the file's
    SHA-256.
 3. **The order of the parts is written out**, not worked out by each
-   translator: `parts` is the list in the order the model receives it.
+   formatter: `parts` is the list in the order the model receives it.
    `audio_position` / `text_position` from the prompt spec decide that order
    when the file is built.
 4. **`schema_version` on every line.** Any change to a field's name, type or
-   meaning raises it by one. Translators refuse a version they don't know.
+   meaning raises it by one. Formatters refuse a version they don't know.
 
 ## Fields
 
@@ -42,7 +42,7 @@ detour.
 | `request_id` | str | `P100__gems_felt_simple_v2__t1` | `{file_id}__{prompt_instance_id}__t{trial}`. Unique within an experiment. Goes in the vendor's `custom_id`, never in the message (decisions.md 2026-12-17). |
 | `experiment_id` | str | `emma__gems_felt_simple_v2__20261218T1430` | Names this set of requests (dataset × prompt spec, date and time), shared by every model it is sent to. No longer part of `request_id`. |
 | `dataset_id` | str | `emma` | |
-| `file_id` | str | `P100` | From the audio list. |
+| `file_id` | str | `P100` | `item_id` in the audio list; `file_id` in a transcriptions file. |
 | `source_type` | `"audio"` \| `"text"` | `"audio"` | |
 | `audio` | object \| null | see below | Null for text-only lines. |
 | `audio.path` | str | `clips/P100.wav` | Path inside the dataset's audio folder (see "Where the audio lives"). |
@@ -77,6 +77,26 @@ but transcription first):
 ```json
 [{"type": "text", "text": "<transcription>\n\n<prompt text>"}]
 ```
+
+## Input files: the song lists
+
+mllm-mer reads these CSV files; lalm-mer-bench writes them. They must have
+exactly these columns. A missing or extra column stops the program, so that a
+misspelt `trials` cannot quietly mean one trial.
+
+**Audio list** (audio runs), one row per song:
+
+| Column | Required | Example | Notes |
+|---|---|---|---|
+| `item_id` | yes | `P100` | Unique in the file. Becomes `file_id` in the request lines. |
+| `audio_path` | yes | `clips/P100.wav` | Path inside the dataset folder. Not a full path and not a `gs://` address. |
+| `sha256` | yes | `9b1f…` | Checksum of the audio file. A file that doesn't match stops the program. |
+| `trials` | no | `2` | Times to ask each prompt about this song. Empty or no column: 1. |
+
+**Transcriptions file** (text-only runs): `file_id`, `transcription`, and
+optionally `trials`.
+
+Audio must be WAV, MP3, FLAC or OGG, so that its duration can be measured.
 
 ## Full example lines
 

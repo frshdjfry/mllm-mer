@@ -39,6 +39,7 @@ class PromptSpec:
     response_schema: dict[str, Any]
     variables: dict[str, list[str]] = field(default_factory=dict)
     audio_position: str = "before"
+    text_position: str = "before"  # used by neutral_requests.py only
 
 
 @dataclass
