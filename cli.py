@@ -4,9 +4,20 @@ import argparse
 import os
 from pathlib import Path
 
+import qwen_api
 from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
-from run_experiment import describe_run, prepare_run, send_run
+from model_config import load_model
+from run_experiment import (
+    RunStopped,
+    describe_result,
+    describe_resume,
+    describe_run,
+    prepare_resume,
+    prepare_run,
+    resume_run,
+    send_run,
+)
 from submit import (
     BACKENDS,
     run_submit_experiment,
@@ -46,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--experiment", required=True, help="Experiment name printed by build-requests")
     run_parser.add_argument("--model", required=True, help="Model name from config/models.yaml, e.g. gemini-4-neon")
-    run_parser.add_argument("--audio-folder", default="", help="Where this model reads the audio; for Gemini gs://bucket/folder")
+    run_parser.add_argument("--audio-folder", default="", help="Where this model reads the audio: a local folder for Qwen, gs://bucket/folder for Gemini")
     run_parser.add_argument(
         "--batch-folder", default="",
         help="[Gemini] gs:// folder for the request file and answers. Needed only without audio "
@@ -54,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--send", action="store_true", help="Really send the requests. Without it, nothing is sent")
     add_shared_args(run_parser)
+
+    resume_parser = subparsers.add_parser(
+        "resume-run",
+        help="Continue a Qwen run that stopped, keeping the answers it already has. Sends only with --send.",
+    )
+    resume_parser.add_argument("--experiment", required=True, help="Experiment name")
+    resume_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
+    resume_parser.add_argument("--send", action="store_true", help="Really send the rest. Without it, nothing is sent")
+    add_shared_args(resume_parser)
 
     submit_parser = subparsers.add_parser("submit-experiment", help="Create and submit a batch experiment.")
     submit_parser.add_argument(
@@ -145,10 +165,13 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
 
 
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if not args.project:
-        parser.error("--project is required, or set GOOGLE_CLOUD_PROJECT")
-    client = VertexBatchClient(project=args.project, location=args.location)
     try:
+        if load_model(args.model).backend == "vertex":
+            if not args.project:
+                parser.error("--project is required for Gemini, or set GOOGLE_CLOUD_PROJECT")
+            client = VertexBatchClient(project=args.project, location=args.location)
+        else:
+            client = connect_to_qwen()
         run = prepare_run(
             args.experiment, args.model, args.artifacts_root, client,
             audio_folder=args.audio_folder, batch_folder=args.batch_folder,
@@ -157,10 +180,38 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
         if not args.send:
             print("\nNothing was sent. Add --send to send it.")
             return
+        if run.model.backend == "qwen":
+            print(f"\nDone. {describe_result(send_run(run, client, Path(args.registry_path)))}")
+            return
         folder = send_run(run, client, Path(args.registry_path), project=args.project, location=args.location)
+    except RunStopped as error:
+        raise SystemExit(str(error)) from error
     except (ValueError, OSError) as error:
         raise SystemExit(f"Stopped: {error}") from error
     print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
+
+
+def resume_command_line(args: argparse.Namespace) -> None:
+    try:
+        call = connect_to_qwen()
+        run = prepare_resume(args.experiment, args.run, args.artifacts_root)
+        print(describe_resume(run))
+        if not args.send:
+            print("\nNothing was sent. Add --send to continue the run.")
+            return
+        print(f"\nDone. {describe_result(resume_run(run, call, Path(args.registry_path)))}")
+    except RunStopped as error:
+        raise SystemExit(str(error)) from error
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"Stopped: {error}") from error
+
+
+def connect_to_qwen():
+    """The function that calls Qwen. Makes no call, but stops here if the key or the openai package is missing."""
+    try:
+        return qwen_api.build_openai_call(*qwen_api.api_settings())
+    except ModuleNotFoundError as error:
+        raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=1.52'") from error
 
 
 def main() -> None:
@@ -183,6 +234,10 @@ def main() -> None:
 
     if args.command == "run-experiment":
         run_command(parser, args)
+        return
+
+    if args.command == "resume-run":
+        resume_command_line(args)
         return
 
     project = args.project

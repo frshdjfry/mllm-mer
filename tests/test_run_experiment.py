@@ -172,7 +172,7 @@ class RunExperimentTest(unittest.TestCase):
             with self.subTest(damage.__name__):
                 self.setUp()
                 damage()
-                with self.assertRaisesRegex(ValueError, f"(?s)1 of 2 audio files failed.*{message}"):
+                with self.assertRaisesRegex(ValueError, f"(?s)2 audio files in .* with 1 problems.*{message}"):
                     self.prepare()
                 self.assertEqual(self.gemini.jobs, {})
 
@@ -186,7 +186,7 @@ class RunExperimentTest(unittest.TestCase):
         for changes, message in (
             ({"experiment_id": "other"}, "No experiment"),
             ({"model_key": "gemini-9"}, "Unknown model"),
-            ({"model_key": "qwen3.8-omni-flash"}, "only send to Gemini"),
+            ({"model_key": "music-flamingo-2601-hf"}, "Gemini and Qwen for now"),
             ({"audio_folder": ""}, "--audio-folder is required"),
             ({"audio_folder": str(self.audio)}, "must start with gs://"),
             ({"audio_folder": "gs://example-bucket/wrong"}, "missing from the bucket"),
@@ -284,7 +284,7 @@ class RunExperimentTest(unittest.TestCase):
     def test_command_sends_only_with_send(self) -> None:
         output = self.run_cli("--audio-folder", BUCKET_FOLDER)
         self.assertIn("Nothing was sent. Add --send to send it.", output)
-        self.assertIn("2 files in gs://example-bucket/example, all the same", output)
+        self.assertIn("2 files in gs://example-bucket/example, every file matches its checksum", output)
         self.assertIn("not been tested yet", output)
         self.assert_nothing_sent()
         self.assertIn("Sent. Run folder:", self.run_cli("--audio-folder", BUCKET_FOLDER, "--send"))

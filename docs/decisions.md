@@ -7,7 +7,7 @@ and give the reason.
 ## 2026-12-18 — Building an experiment and sending it are two commands
 
 **Status:** agreed. `build-requests` is in the code, and `run-experiment` for
-Gemini; Qwen and Music Flamingo are next (refactor item C14b).
+Gemini and Qwen; Music Flamingo is next (refactor item C14b).
 
 **Decision.**
 - `build-requests` makes the experiment folder and sends nothing.
@@ -22,6 +22,11 @@ Gemini; Qwen and Music Flamingo are next (refactor item C14b).
 - `collect-results` finds a run's folder by the job ID in `run_info.json`, and
   saves the raw answers there. The job list keeps its columns. These runs have
   no results table until the output refactor (D19-D21).
+- A Qwen run that stops is continued with `resume-run`. It keeps the answers it
+  has, and uses the model settings and audio folder saved in `run_info.json`. If
+  the code would now write the requests differently, it refuses: one run never
+  mixes two versions. It also refuses while the run is still going in another
+  window. Only the request in progress when a run stopped can be charged twice.
 - `experiment.json` also records the local folder the experiment was built
   from. It is used only to check the files in Cloud Storage.
 - Run folders carry the time as well as the date (the folder layout below said

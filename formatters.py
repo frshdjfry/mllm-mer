@@ -70,6 +70,8 @@ def format_qwen(line: dict[str, Any], model: ModelConfig, audio_path: str, inclu
     content: list[dict[str, Any]] = []
     for part in line["parts"]:
         if part["type"] == "audio":
+            if line["audio"]["mime_type"] not in QWEN_AUDIO_FORMATS:
+                raise ValueError(f"{line['request_id']}: Qwen has no name for audio type {line['audio']['mime_type']}")
             data = f"<audio bytes of {audio_path}>"
             if include_audio:
                 data = "data:;base64," + base64.b64encode(Path(audio_path).read_bytes()).decode("ascii")

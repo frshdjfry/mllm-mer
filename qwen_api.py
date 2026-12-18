@@ -335,43 +335,15 @@ def run(
         info["resumed_answers"] = len(done)
         if dropped:
             info["dropped_incomplete_last_line"] = True  # cut off mid-write; that request is asked again
-        pending = [request for request in requests if request["custom_id"] not in done]
-        check_all_audio(pending)
-        commit = commit_label(info["code_version"])
-        served: set[str] = set()
-        usage_totals: dict[str, int] = {}
-        answered = rejected = 0
-        info["answered_this_attempt"] = 0
-        with partial_path.open("a", encoding="utf-8") as handle:
-            for request in pending:
-                kwargs = request_to_chat_kwargs(request)
-                try:
-                    response = call_with_retries(call, kwargs, sleep=sleep)
-                except Exception as error:  # noqa: BLE001 - only per-request rejections are kept going
-                    if not is_rejection(error):
-                        raise
-                    rejected += 1
-                    log_rejection(rejected_path, request["custom_id"], error)
-                    if answered == 0 and rejected >= MAX_REJECTED_BEFORE_ANY_ANSWER:
-                        raise RuntimeError(
-                            f"The first {rejected} requests were all rejected; this looks like a settings problem, "
-                            f"not one bad song. See {rejected_path}."
-                        ) from error
-                    continue
-                response["sent"] = sent_settings(kwargs)
-                response["code_commit"] = commit
-                handle.write(json.dumps(output_line(request["custom_id"], response)) + "\n")
-                handle.flush()
-                answered += 1
-                info["answered_this_attempt"] = answered
-                served.add(response["model"])
-                for key, value in response["usage"].items():
-                    if isinstance(value, int):
-                        usage_totals[key] = usage_totals.get(key, 0) + value
-                info["models_served"] = sorted(served)
-                info["usage_totals_this_run"] = usage_totals
+        pending = {request["custom_id"]: request for request in requests if request["custom_id"] not in done}
+        check_all_audio(list(pending.values()))
+        answer_requests(
+            list(pending), lambda custom_id: request_to_chat_kwargs(pending[custom_id]), partial_path, rejected_path,
+            call, info, sleep=sleep,
+        )
         os.replace(partial_path, output_path)
-        info.update({"finished_at": utc_now_iso(), "requests": len(requests), "rejected_this_attempt": rejected})
+        info.update({"finished_at": utc_now_iso(), "requests": len(requests)})
+        rejected = info["rejected_this_attempt"]
         if rejected:
             print(f"Warning: {rejected} requests were rejected by the API and have no answer; see {rejected_path}",
                   file=sys.stderr)
@@ -383,6 +355,56 @@ def run(
     finally:
         # The latest attempt at the top level, and every attempt (including this one) under "attempts".
         info_path.write_text(json.dumps({**info, "attempts": [*earlier_attempts, info]}, indent=2), encoding="utf-8")
+
+
+def answer_requests(
+    request_ids: list[str],
+    kwargs_for: Callable[[str], dict[str, Any]],
+    partial_path: Path,
+    rejected_path: Path,
+    call: CallFn,
+    info: dict[str, Any],
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Send the requests one at a time, adding each answer to partial_path as it arrives.
+
+    kwargs_for gives the arguments of one request. info is the record of this attempt:
+    it must have code_version, and is kept up to date, so it is right even if this stops.
+    """
+    commit = commit_label(info["code_version"])
+    served: set[str] = set()
+    usage_totals: dict[str, int] = {}
+    answered = rejected = 0
+    info["answered_this_attempt"] = info["rejected_this_attempt"] = 0
+    with partial_path.open("a", encoding="utf-8") as handle:
+        for custom_id in request_ids:
+            kwargs = kwargs_for(custom_id)
+            try:
+                response = call_with_retries(call, kwargs, sleep=sleep)
+            except Exception as error:  # noqa: BLE001 - only per-request rejections are kept going
+                if not is_rejection(error):
+                    raise
+                rejected += 1
+                info["rejected_this_attempt"] = rejected
+                log_rejection(rejected_path, custom_id, error)
+                if answered == 0 and rejected >= MAX_REJECTED_BEFORE_ANY_ANSWER:
+                    raise RuntimeError(
+                        f"The first {rejected} requests were all rejected; this looks like a settings problem, "
+                        f"not one bad song. See {rejected_path}."
+                    ) from error
+                continue
+            response["sent"] = sent_settings(kwargs)
+            response["code_commit"] = commit
+            handle.write(json.dumps(output_line(custom_id, response)) + "\n")
+            handle.flush()
+            answered += 1
+            info["answered_this_attempt"] = answered
+            served.add(response["model"])
+            for key, value in response["usage"].items():
+                if isinstance(value, int):
+                    usage_totals[key] = usage_totals.get(key, 0) + value
+            info["models_served"] = sorted(served)
+            info["usage_totals_this_run"] = usage_totals
 
 
 def read_attempts(info_path: Path) -> list[dict[str, Any]]:

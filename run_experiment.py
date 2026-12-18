@@ -3,30 +3,43 @@
     outputs/experiments/<experiment>/runs/gemini-4-neon__20261218T1500/
         run_info.json          the model's settings, where the audio was, checks, job, dates
         native_requests.jsonl  exactly what was sent
-        raw_output.jsonl       the model's answers, added by collect-results
+        raw_output.jsonl       the model's answers
 
 Two steps. prepare_run checks everything and changes nothing. send_run makes the run
 folder and sends the requests. The command only sends when it is given --send.
 
-Gemini only for now; Qwen and Music Flamingo follow (refactor C14b).
+Gemini answers later, as a batch job: collect-results fetches the answers. Qwen answers
+straight away, one request at a time. If a Qwen run stops, resume-run continues it
+(prepare_resume, resume_run) without asking again for the answers it already has.
+
+Music Flamingo follows (refactor C14b).
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
+import importlib.metadata
 import json
+import os
+import platform
+import sys
+import traceback
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import qwen_api
 from datasets import parse_gcs_uri
 from formatters import format_request
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
-from registry import append_registry_record
+from registry import append_registry_record, mark_job_collected, read_registry, update_job_status
 from schemas import BatchJobRecord, utc_now_iso
 
 RUN_INFO = "run_info.json"
@@ -34,6 +47,11 @@ NATIVE_REQUESTS = "native_requests.jsonl"
 RAW_OUTPUT = "raw_output.jsonl"
 # The folder in the bucket where Gemini's request files go, and where Google writes the answers.
 BATCH_FOLDER = "gemini-batch-runs"
+# Qwen's answers so far. Renamed to raw_output.jsonl when the run is complete.
+PARTIAL_OUTPUT = "raw_output.jsonl.partial"
+REJECTED = qwen_api.REJECTED_FILENAME
+SUCCEEDED = "JOB_STATE_SUCCEEDED"
+STOPPED = qwen_api.STOPPED
 
 
 @dataclass(frozen=True)
@@ -45,41 +63,54 @@ class PreparedRun:
     model: ModelConfig
     audio_folder: str  # "" for a text-only experiment
     audio_files_checked: int
-    batch_folder: str
-    native_requests: list[dict[str, Any]]
+    batch_folder: str  # Gemini only
+    lines: list[dict[str, Any]]  # requests.jsonl
+    native_requests: list[dict[str, Any]]  # the same lines in the model's own format
     earlier_runs: list[str]  # runs of this experiment with the same model
 
 
 def prepare_run(
-    experiment_id: str, model_key: str, experiments_root: str | Path, client: Any,
+    experiment_id: str, model_key: str, experiments_root: str | Path, client: Any = None,
     audio_folder: str = "", batch_folder: str = "",
 ) -> PreparedRun:
-    """Check the experiment, the model and the audio, and format the requests. Writes and sends nothing."""
+    """Check the experiment, the model and the audio, and format the requests. Writes and sends nothing.
+
+    client is the VertexBatchClient, needed for Gemini to look into the bucket.
+    """
     model = load_model(model_key)
-    if model.backend != "vertex":
-        raise ValueError(f"run-experiment can only send to Gemini for now, not to {model_key}.")
+    if model.backend not in ("vertex", "qwen"):
+        raise ValueError(f"run-experiment can send to Gemini and Qwen for now, not to {model_key}.")
     folder, experiment, lines = load_experiment(experiment_id, experiments_root)
 
-    if experiment["source_type"] == "audio":
-        if not audio_folder:
-            raise ValueError("--audio-folder is required: where this model reads the audio (for Gemini, gs://...).")
-        if not audio_folder.startswith("gs://"):
+    if experiment["source_type"] == "audio" and not audio_folder:
+        raise ValueError("--audio-folder is required: where this model reads the audio (for Gemini, gs://...).")
+    if experiment["source_type"] != "audio" and audio_folder:
+        raise ValueError("This experiment has no audio; remove --audio-folder.")
+    if model.backend == "vertex":
+        if audio_folder and not audio_folder.startswith("gs://"):
             raise ValueError(f"Gemini reads audio from Cloud Storage: --audio-folder must start with gs://, not {audio_folder}")
-        batch_folder = batch_folder or f"gs://{parse_gcs_uri(audio_folder)[0]}/{BATCH_FOLDER}"
-    else:
-        if audio_folder:
-            raise ValueError("This experiment has no audio; remove --audio-folder.")
-        if not batch_folder:
+        if not audio_folder and not batch_folder:
             raise ValueError("--batch-folder is required without audio: a gs:// folder for the request file and answers.")
-    parse_gcs_uri(batch_folder)  # must be a gs:// address
+        batch_folder = batch_folder or f"gs://{parse_gcs_uri(audio_folder)[0]}/{BATCH_FOLDER}"
+        parse_gcs_uri(batch_folder)  # must be a gs:// address
+        audio_folder = audio_folder.rstrip("/")
+    else:
+        if batch_folder:
+            raise ValueError(f"--batch-folder is only for Gemini, not {model_key}; remove it.")
+        if audio_folder.startswith("gs://"):
+            raise ValueError(f"{model_key} reads audio from this computer: --audio-folder must be a local folder, not {audio_folder}")
+        # The full path, so that a run can be resumed from any folder.
+        audio_folder = str(Path(audio_folder).resolve()) if audio_folder else ""
 
     native_requests = [format_request(line, model, audio_folder) for line in lines]
-    checksums = {line["audio"]["path"]: line["audio"]["sha256"] for line in lines if line["audio"]}
-    if checksums:
+    checksums = audio_checksums(lines)
+    if checksums and model.backend == "vertex":
         check_bucket_copy(checksums, experiment["audio_folder"], audio_folder, client)
+    elif checksums:
+        check_local_copy(checksums, audio_folder, model)
     return PreparedRun(
-        experiment_folder=folder, experiment=experiment, model=model, audio_folder=audio_folder.rstrip("/"),
-        audio_files_checked=len(checksums), batch_folder=batch_folder.rstrip("/"), native_requests=native_requests,
+        experiment_folder=folder, experiment=experiment, model=model, audio_folder=audio_folder,
+        audio_files_checked=len(checksums), batch_folder=batch_folder.rstrip("/"), lines=lines, native_requests=native_requests,
         earlier_runs=sorted(path.name for path in (folder / "runs").glob(f"{model.key}__*")),
     )
 
@@ -94,6 +125,28 @@ def load_experiment(experiment_id: str, experiments_root: str | Path) -> tuple[P
         raise ValueError(f"{requests_path} was changed after it was built. Build a new experiment instead of editing it.")
     with requests_path.open(encoding="utf-8") as handle:
         return folder, experiment, [json.loads(line) for line in handle]
+
+
+def audio_checksums(lines: list[dict[str, Any]]) -> dict[str, str]:
+    """Each audio file once, however many requests use it."""
+    return {line["audio"]["path"]: line["audio"]["sha256"] for line in lines if line["audio"]}
+
+
+def check_local_copy(checksums: dict[str, str], audio_folder: str, model: ModelConfig) -> None:
+    """Every audio file must be the one in the audio list, and small enough to send."""
+    max_base64_bytes = model.limits.get("max_base64_bytes")
+    problems = []
+    for path, sha256 in checksums.items():
+        local_path = Path(audio_folder) / path
+        if not local_path.is_file():
+            problems.append(f"{path}: missing")
+            continue
+        if sha256_file(local_path) != sha256:
+            problems.append(f"{path}: not the file in the audio list")
+        encoded_size = 4 * ((local_path.stat().st_size + 2) // 3)  # its length as base64, the form it is sent in
+        if max_base64_bytes and encoded_size >= max_base64_bytes:
+            problems.append(f"{path}: too large to send ({encoded_size} bytes as base64; the limit is {max_base64_bytes})")
+    report_problems(problems, checksums, audio_folder)
 
 
 def check_bucket_copy(checksums: dict[str, str], local_folder: str, bucket_folder: str, client: Any) -> None:
@@ -123,9 +176,13 @@ def check_bucket_copy(checksums: dict[str, str], local_folder: str, bucket_folde
             problems.append(f"{path}: the bucket gives no MD5 for it (uploaded in pieces); upload it again in one piece")
         elif in_bucket[path] != base64.b64encode(hashlib.md5(audio).digest()).decode("ascii"):
             problems.append(f"{path}: the bucket has a different file")
+    report_problems(problems, checksums, bucket_folder)
+
+
+def report_problems(problems: list[str], checksums: dict[str, str], audio_folder: str) -> None:
     if problems:
         shown = "\n  ".join(problems[:10]) + (f"\n  ... and {len(problems) - 10} more" if len(problems) > 10 else "")
-        raise ValueError(f"{len(problems)} of {len(checksums)} audio files failed the check against {bucket_folder}:\n  {shown}")
+        raise ValueError(f"{len(checksums)} audio files in {audio_folder} were checked, with {len(problems)} problems:\n  {shown}")
 
 
 def describe_run(run: PreparedRun) -> str:
@@ -135,7 +192,7 @@ def describe_run(run: PreparedRun) -> str:
         f"Experiment: {run.experiment['experiment_id']}",
         f"Model:      {run.model.key}",
         f"Requests:   {len(run.native_requests)} ({counts['songs']} songs, {counts['prompts']} prompts)",
-        f"Audio:      {run.audio_files_checked} files in {run.audio_folder}, all the same as your local copies"
+        f"Audio:      {run.audio_files_checked} files in {run.audio_folder}, every file matches its checksum"
         if run.audio_folder else "Audio:      none (text only)",
         f"Settings:   {run.model.settings_sent or 'none'}; everything else is the vendor's default",
     ]
@@ -152,7 +209,11 @@ def describe_run(run: PreparedRun) -> str:
 def send_run(
     run: PreparedRun, client: Any, registry_path: Path, project: str = "", location: str = "", now: datetime | None = None,
 ) -> Path:
-    """Make the run folder, send the requests, and add the job to the registry. Returns the run folder."""
+    """Make the run folder and send the requests. Returns the run folder.
+
+    client is the VertexBatchClient for Gemini, or the function that calls Qwen (qwen_api.CallFn).
+    Every run is added to the registry, the list of jobs.
+    """
     now = now or datetime.now(timezone.utc)
     experiment = run.experiment
     run_id = f"{run.model.key}__{now:%Y%m%dT%H%M}"
@@ -162,7 +223,6 @@ def send_run(
     folder.mkdir(parents=True)
     native_path = folder / NATIVE_REQUESTS
     save_request_lines(run.native_requests, native_path)
-    remote_path = f"{run.batch_folder}/{experiment['experiment_id']}/{run_id}/{NATIVE_REQUESTS}"
     info: dict[str, Any] = {
         "run_id": run_id,
         "experiment_id": experiment["experiment_id"],
@@ -173,15 +233,21 @@ def send_run(
         "audio_folder": run.audio_folder or None,
         "audio_check": {
             "files": run.audio_files_checked,
-            "method": "local files against the audio list's SHA-256, then the bucket's MD5 against the local files",
+            "method": "local files against the audio list's SHA-256, then the bucket's MD5 against the local files"
+            if run.model.backend == "vertex" else "files against the audio list's SHA-256",
         } if run.audio_folder else None,
         "sha256": {"requests.jsonl": experiment["sha256"]["requests.jsonl"], NATIVE_REQUESTS: sha256_file(native_path)},
-        "project": project,
-        "location": location,
         "code_version": code_version(),
     }
+    if run.model.backend == "vertex":
+        info.update(project=project, location=location)
     # Written before sending, so that a run that fails half-way still leaves a record.
     save_json(info, folder / RUN_INFO)
+    if run.model.backend == "qwen":
+        ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, experiment)
+        return folder
+
+    remote_path = f"{run.batch_folder}/{experiment['experiment_id']}/{run_id}/{NATIVE_REQUESTS}"
     display_name = f"{experiment['experiment_id']}__{run_id}"
     try:
         client.upload_file(native_path, remote_path)
@@ -203,22 +269,192 @@ def send_run(
         "input_uri": job.input_jsonl_uri, "output_uri": job.output_uri_prefix,
     })
     save_json(info, folder / RUN_INFO)
-    append_registry_record(registry_path, BatchJobRecord(
+    append_registry_record(registry_path, registry_record(experiment, run.model, info))
+    return folder
+
+
+def registry_record(experiment: dict[str, Any], model: ModelConfig, info: dict[str, Any]) -> BatchJobRecord:
+    return BatchJobRecord(
         experiment_id=experiment["experiment_id"],
-        job_id=job.job_id,
-        submitted_at=job.submitted_at,
-        status=job.status,
-        input_jsonl_uri=job.input_jsonl_uri,
-        output_uri_prefix=job.output_uri_prefix,
+        job_id=info["job"]["job_id"],
+        submitted_at=info["job"]["submitted_at"],
+        status=info["status"],
+        input_jsonl_uri=info["job"]["input_uri"],
+        output_uri_prefix=info["job"]["output_uri"],
         result_collected="false",
         dataset_id=experiment["dataset_id"],
-        model=run.model.key,
+        model=model.key,
         prompt_id=experiment["prompt_id"],
         # "3", or "1,3" when songs differ; the exact number per song is in inputs/.
         trials=",".join(experiment["counts"]["songs_by_trials"]),
-        backend=run.model.backend,
-    ))
-    return folder
+        backend=model.backend,
+    )
+
+
+# --- Qwen: asking one by one, and resuming ---------------------------------------
+
+
+class RunStopped(Exception):
+    """A Qwen run stopped part-way. The message says what is saved and how to continue."""
+
+
+def ask_qwen(
+    folder: Path, lines: list[dict[str, Any]], model: ModelConfig, audio_folder: str, call: qwen_api.CallFn,
+    registry_path: Path, experiment: dict[str, Any],
+) -> None:
+    """Send every request of a run that has no answer yet. For a new run, that is all of them.
+
+    Each answer is saved as it arrives. If anything stops the run, including Ctrl-C, that
+    is recorded in run_info.json and the registry, and RunStopped is raised.
+    """
+    with only_one_at_a_time(folder):
+        if (folder / RAW_OUTPUT).exists():
+            raise ValueError(f"{folder} is finished; there is nothing left to send.")
+        info = read_json(folder / RUN_INFO)
+        answered, cut_off = qwen_api.answered_ids(folder / PARTIAL_OUTPUT)
+        waiting = {line["request_id"]: line for line in lines if line["request_id"] not in answered}
+        attempt: dict[str, Any] = {
+            "started_at": utc_now_iso(), "host": platform.node(), "python": sys.version.split()[0],
+            "code_version": code_version(), "openai_sdk": openai_version(), "base_url": qwen_base_url(),
+            "already_answered": len(answered),
+            # The last line was only half written when the run stopped; that request is sent again.
+            **({"dropped_incomplete_last_line": True} if cut_off else {}),
+        }
+        info.setdefault("job", {
+            "job_id": f"qwen:{folder.resolve()}", "submitted_at": attempt["started_at"],
+            "input_uri": str((folder / NATIVE_REQUESTS).resolve()), "output_uri": str(folder.resolve()),
+        })
+        info.setdefault("attempts", []).append(attempt)
+        info["status"] = "running"
+        save_json(info, folder / RUN_INFO)
+
+        numbers = {request_id: number for number, request_id in enumerate(waiting, start=1)}
+
+        def arguments(request_id: str) -> dict[str, Any]:
+            print(f"Request {numbers[request_id]} of {len(waiting)}: {request_id}", file=sys.stderr)
+            return format_request(waiting[request_id], model, audio_folder, include_audio=True)["chat_kwargs"]
+
+        try:
+            qwen_api.answer_requests(list(waiting), arguments, folder / PARTIAL_OUTPUT, folder / REJECTED, call, attempt)
+            os.replace(folder / PARTIAL_OUTPUT, folder / RAW_OUTPUT)
+            attempt["finished_at"] = utc_now_iso()
+            info["status"] = SUCCEEDED
+        except BaseException as error:  # Ctrl-C included: the answers so far were paid for and must stay findable
+            attempt.update(stopped_at=utc_now_iso(), error=traceback.format_exc())
+            info["status"] = STOPPED
+            reason = "interrupted (Ctrl-C)" if isinstance(error, KeyboardInterrupt) else str(error)
+            raise RunStopped(
+                f"The run stopped: {reason}\n{count_answers(folder / PARTIAL_OUTPUT)} of {len(lines)} answers are "
+                f"saved in {folder}. Continue with:\n  {resume_command(folder)}"
+            ) from error
+        finally:
+            save_json(info, folder / RUN_INFO)
+            job_id = info["job"]["job_id"]
+            if any(record.job_id == job_id for record in read_registry(registry_path)):
+                update_job_status(registry_path, job_id, info["status"])
+            else:
+                append_registry_record(registry_path, registry_record(experiment, model, info))
+        save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
+        mark_job_collected(registry_path, job_id, SUCCEEDED)  # nothing left to fetch
+
+
+def openai_version() -> str:
+    try:
+        return importlib.metadata.version("openai")
+    except importlib.metadata.PackageNotFoundError:
+        return "not installed"
+
+
+def qwen_base_url() -> str:
+    """The address Qwen is called at, for the record; never the key."""
+    return os.environ.get("QWEN_BASE_URL") or qwen_api.load_env_file().get("QWEN_BASE_URL", "")
+
+
+@contextlib.contextmanager
+def only_one_at_a_time(folder: Path) -> Iterator[None]:
+    """Refuse to work on a run that another window is still sending: every request would be paid for twice.
+
+    The lock belongs to this process, so it is also freed when the process is killed.
+    """
+    with (folder / RUN_INFO).open(encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"{folder} is still running in another window.") from None
+        yield
+
+
+@dataclass(frozen=True)
+class PreparedResume:
+    """A stopped run that can continue."""
+
+    folder: Path
+    experiment: dict[str, Any]
+    model: ModelConfig  # as it was when the run started
+    audio_folder: str
+    lines: list[dict[str, Any]]
+    answered: int
+
+
+def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path) -> PreparedResume:
+    """Check that a stopped run can continue exactly as it started. Writes and sends nothing.
+
+    The model's settings and the audio folder come from run_info.json, not from today's
+    config/models.yaml, so one run never mixes two settings.
+    """
+    experiment_folder, experiment, lines = load_experiment(experiment_id, experiments_root)
+    folder = experiment_folder / "runs" / run_id
+    if not (folder / RUN_INFO).is_file():
+        raise ValueError(f"No run at {folder}")
+    info = read_json(folder / RUN_INFO)
+    model = ModelConfig(**info["model"])
+    if model.backend != "qwen":
+        raise ValueError("Only Qwen runs can be resumed. Gemini runs at Google: use collect-results.")
+    if (folder / RAW_OUTPUT).exists():
+        raise ValueError(f"{folder} is finished; there is nothing left to send.")
+    audio_folder = info["audio_folder"] or ""
+    with (folder / NATIVE_REQUESTS).open(encoding="utf-8") as handle:
+        sent = [json.loads(line) for line in handle]
+    if sent != [format_request(line, model, audio_folder) for line in lines]:
+        raise ValueError(
+            f"The code now writes these requests differently from when the run started, and one run must not mix the two. "
+            f"Go back to commit {info['code_version'].get('commit')} to resume, or start a new run."
+        )
+    checksums = audio_checksums(lines)
+    if checksums:
+        check_local_copy(checksums, audio_folder, model)
+    return PreparedResume(folder=folder, experiment=experiment, model=model, audio_folder=audio_folder, lines=lines,
+                          answered=count_answers(folder / PARTIAL_OUTPUT))
+
+
+def count_answers(partial_path: Path) -> int:
+    """Complete answers so far. Only looks; qwen_api.answered_ids also removes a half-written last line."""
+    if not partial_path.is_file():
+        return 0
+    count = 0
+    for line in partial_path.read_text(encoding="utf-8").splitlines():
+        with contextlib.suppress(json.JSONDecodeError):
+            json.loads(line)
+            count += 1
+    return count
+
+
+def describe_resume(run: PreparedResume) -> str:
+    return "\n".join([
+        f"Run:        {run.folder}",
+        f"Model:      {run.model.key}, with the settings the run started with",
+        f"Answered:   {run.answered} of {len(run.lines)}; these are kept and not sent again",
+        f"To send:    {len(run.lines) - run.answered}",
+    ])
+
+
+def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) -> Path:
+    ask_qwen(run.folder, run.lines, run.model, run.audio_folder, call, registry_path, run.experiment)
+    return run.folder
+
+
+def resume_command(folder: Path) -> str:
+    return f"python cli.py resume-run --experiment {folder.parent.parent.name} --run {folder.name} --send"
 
 
 # --- collecting ----------------------------------------------------------------
@@ -232,6 +468,13 @@ def find_run_folder(experiment_folder: Path, job_id: str) -> Path | None:
     return None
 
 
+def describe_result(folder: Path) -> str:
+    info = read_json(folder / RUN_INFO)
+    missing = info["requests"] - info["requests_answered"]
+    return (f"{folder / RAW_OUTPUT}: {info['requests_answered']} of {info['requests']} requests answered"
+            + (f". WARNING: {missing} without an answer" if missing else ""))
+
+
 def save_run_output(folder: Path, output_text: str, status: str) -> str:
     """Save the raw answers in the run folder. Returns a one-line summary."""
     (folder / RAW_OUTPUT).write_text(output_text, encoding="utf-8")
@@ -243,9 +486,7 @@ def save_run_output(folder: Path, output_text: str, status: str) -> str:
         models_served=sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
     )
     save_json(info, folder / RUN_INFO)
-    missing = info["requests"] - answered
-    return (f"{folder / RAW_OUTPUT}: {answered} of {info['requests']} requests answered"
-            + (f". WARNING: {missing} without an answer" if missing else ""))
+    return describe_result(folder)
 
 
 def save_run_status(folder: Path, status: str) -> None:
