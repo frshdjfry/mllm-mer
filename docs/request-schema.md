@@ -3,7 +3,8 @@
 Refactor item C13. Drafted 2026-12-17 from the current code (`schemas.py`
 `RequestItem`, `request_builder.py`, `prompts.py`, `datasets.py`); agreed
 2026-12-18 (decision in `docs/decisions.md`, same date). `neutral_requests.py`
-builds the file and `formatters.py` turns each line into a model's own format (C14). The CLI still uses the old format until C14b.
+builds the file, `python cli.py build-requests` (`experiment.py`) makes the
+experiment folder, and `formatters.py` turns each line into a model's own format (C14). The CLI still uses the old format until C14b.
 
 ## What the file is
 
@@ -135,21 +136,22 @@ outputs/
 │       │   └── audio_list.csv                      (text-only runs: transcriptions.csv)
 │       ├── requests.jsonl                          built from inputs/, the same for every model
 │       ├── experiment.json                         build record: ID, date, code commit,
-│       │                                           schema_version, checksums, counts
+│       │                                           schema_version, checksums, counts, and
+│       │                                           the local audio folder it was built from
 │       └── runs/                                   one folder per model run
-│           ├── <model_key>__20261218/
+│           ├── <model_key>__20261218T1500/
 │           │   ├── run_info.json                   model, settings sent, audio location,
 │           │   │                                   checksum check, dates, model served
 │           │   ├── native_requests.jsonl
 │           │   ├── raw_output.jsonl
 │           │   └── normalised.jsonl
-│           └── <another model_key>__20261219/
+│           └── <another model_key>__20261219T0900/
 └── registry/                                       job list (output side, D19-D21)
 ```
 
 - The audio itself is never in the experiment folder: only the list is
   copied. The audio stays in its master folder and its checked copies.
-- Run folders carry the run date, so running a model again on a later day
+- Run folders carry the run's date and time (UTC), so running a model again
   adds a folder instead of overwriting the first. A run that crashed and
   resumes continues in its own folder.
 - Where the shared results table goes (D20) is decided with the output side.

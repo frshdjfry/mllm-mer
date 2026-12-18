@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from collect import run_collect_results, run_rebuild_results
+from experiment import build_experiment, describe_experiment
 from submit import (
     BACKENDS,
     run_submit_experiment,
@@ -20,6 +21,22 @@ DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run audio LLM experiments (Gemini on Vertex AI, Music Flamingo on a local/Slurm GPU, or Qwen Omni on Model Studio).")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    build_requests_parser = subparsers.add_parser(
+        "build-requests",
+        help="Build an experiment: the requests for a list of songs and a prompt. Sends nothing.",
+    )
+    build_requests_parser.add_argument("--dataset", required=True, help="Short dataset name, e.g. emma")
+    build_requests_parser.add_argument("--prompt-spec", required=True, help="Path to YAML prompt spec file")
+    build_requests_parser.add_argument("--audio-list", help="CSV with item_id, audio_path, sha256 and optional trials")
+    build_requests_parser.add_argument("--audio-folder", help="Local folder that the audio list's paths start from")
+    build_requests_parser.add_argument(
+        "--transcriptions", help="For text-only experiments, instead of an audio list: CSV with file_id and transcription",
+    )
+    build_requests_parser.add_argument(
+        "--artifacts-root", default=str(DEFAULT_ARTIFACTS_ROOT),
+        help=f"Where experiment folders are made (default: {DEFAULT_ARTIFACTS_ROOT})",
+    )
 
     submit_parser = subparsers.add_parser("submit-experiment", help="Create and submit a batch experiment.")
     submit_parser.add_argument(
@@ -113,6 +130,21 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.command == "build-requests":
+        try:
+            folder = build_experiment(
+                dataset_id=args.dataset,
+                prompt_spec_path=args.prompt_spec,
+                experiments_root=args.artifacts_root,
+                audio_list=args.audio_list,
+                audio_folder=args.audio_folder,
+                transcriptions=args.transcriptions,
+            )
+        except (ValueError, OSError) as error:
+            raise SystemExit(f"Nothing was built. {error}") from error
+        print(describe_experiment(folder))
+        return
+
     project = args.project
     backend = getattr(args, "backend", "vertex")
     if args.command == "submit-experiment" and backend == "music-flamingo":

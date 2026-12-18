@@ -4,6 +4,30 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-18 — Building an experiment and sending it are two commands
+
+**Status:** agreed. `build-requests` is in the code; `run-experiment` is next
+(refactor item C14b).
+
+**Decision.**
+- `build-requests` makes the experiment folder and sends nothing.
+- `run-experiment` sends one experiment to one model. It checks everything,
+  shows what would be sent, and stops; it sends only with `--send`.
+- `run-experiment` takes `--audio-folder` for every model: where that model reads
+  the audio (a local folder, or a `gs://` address for Gemini). It is recorded in
+  `run_info.json`.
+- `experiment.json` also records the local folder the experiment was built
+  from. It is used only to check the files in Cloud Storage.
+- Run folders carry the time as well as the date (the folder layout below said
+  date only), so one model can be run twice on one day.
+
+**Why.**
+- One set of requests goes to every model, so it is built once and then sent
+  several times.
+- Nothing is paid for, and no audio leaves the computer, by a mistyped command.
+- The audio folder differs between computers, so it is given for each run
+  instead of being written into the requests.
+
 ## 2026-12-18 — One fixed format for the audio list; what was sent is kept as JSONL
 
 **Status:** agreed. The audio list is read by `neutral_requests.py`. The record
