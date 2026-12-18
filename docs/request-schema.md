@@ -4,7 +4,9 @@ Refactor item C13. Drafted 2026-12-17 from the current code (`schemas.py`
 `RequestItem`, `request_builder.py`, `prompts.py`, `datasets.py`); agreed
 2026-12-18 (decision in `docs/decisions.md`, same date). `neutral_requests.py`
 builds the file, `python cli.py build-requests` (`experiment.py`) makes the
-experiment folder, and `formatters.py` turns each line into a model's own format (C14). The CLI still uses the old format until C14b.
+experiment folder, and `formatters.py` turns each line into a model's own format (C14).
+`python cli.py run-experiment` (`run_experiment.py`) sends it: Gemini only so far, the
+other models follow in C14b.
 
 ## What the file is
 

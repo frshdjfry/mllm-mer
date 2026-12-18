@@ -7,6 +7,7 @@ from pathlib import Path
 
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
+from run_experiment import find_run_folder, save_run_output, save_run_status
 from schemas import BatchJobRecord
 from vertex_batch import VertexBatchClient
 
@@ -61,7 +62,12 @@ def run_collect_results(
                       f"{resume_command(record.input_jsonl_uri, Path(record.output_uri_prefix) / QWEN_OUTPUT)}",
                       file=sys.stderr)
             continue
+        # A run of run-experiment has its own folder; None for the old submit commands.
+        run_folder = find_run_folder(local_artifacts_root / record.experiment_id, record.job_id)
         if not client.job_succeeded(status):
+            if run_folder:
+                save_run_status(run_folder, status)
+                print(f"No answers: {run_folder} ended with {status}", file=sys.stderr)
             mark_job_collected(registry_path, record.job_id, status)
             continue
 
@@ -71,6 +77,13 @@ def run_collect_results(
             output_uri_prefix=record.output_uri_prefix,
         )
         if not output_text.strip():
+            continue
+
+        if run_folder:
+            # Raw answers only; the results table for these runs comes with the output refactor (D19-D21).
+            print(save_run_output(run_folder, output_text, status), file=sys.stderr)
+            mark_job_collected(registry_path, record.job_id, status)
+            collected_experiments.append(record.experiment_id)
             continue
 
         results_dir = local_artifacts_root / record.experiment_id / "results"

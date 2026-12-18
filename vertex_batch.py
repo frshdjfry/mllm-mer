@@ -64,6 +64,15 @@ class VertexBatchClient:
         uris.sort()
         return uris
 
+    def list_md5s(self, folder_uri: str) -> dict[str, str | None]:
+        """MD5 (base64, as Cloud Storage reports it) of every file in a folder, by path inside the folder."""
+        bucket_name, prefix = parse_gcs_uri(folder_uri)
+        prefix = f"{prefix.rstrip('/')}/" if prefix.strip("/") else ""
+        return {
+            blob.name.removeprefix(prefix): blob.md5_hash
+            for blob in self.storage_client.list_blobs(bucket_name, prefix=prefix)
+        }
+
     def submit_batch_job(
         self,
         display_name: str,

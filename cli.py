@@ -6,6 +6,7 @@ from pathlib import Path
 
 from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
+from run_experiment import describe_run, prepare_run, send_run
 from submit import (
     BACKENDS,
     run_submit_experiment,
@@ -13,6 +14,7 @@ from submit import (
     run_submit_qwen_experiment,
     run_submit_text_experiment,
 )
+from vertex_batch import VertexBatchClient
 
 DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
 DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
@@ -37,6 +39,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--artifacts-root", default=str(DEFAULT_ARTIFACTS_ROOT),
         help=f"Where experiment folders are made (default: {DEFAULT_ARTIFACTS_ROOT})",
     )
+
+    run_parser = subparsers.add_parser(
+        "run-experiment",
+        help="Check an experiment and show what one model would receive. Sends it only with --send.",
+    )
+    run_parser.add_argument("--experiment", required=True, help="Experiment name printed by build-requests")
+    run_parser.add_argument("--model", required=True, help="Model name from config/models.yaml, e.g. gemini-4-neon")
+    run_parser.add_argument("--audio-folder", default="", help="Where this model reads the audio; for Gemini gs://bucket/folder")
+    run_parser.add_argument(
+        "--batch-folder", default="",
+        help="[Gemini] gs:// folder for the request file and answers. Needed only without audio "
+        "(default: gemini-batch-runs in the audio's bucket)",
+    )
+    run_parser.add_argument("--send", action="store_true", help="Really send the requests. Without it, nothing is sent")
+    add_shared_args(run_parser)
 
     submit_parser = subparsers.add_parser("submit-experiment", help="Create and submit a batch experiment.")
     submit_parser.add_argument(
@@ -127,6 +144,25 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if not args.project:
+        parser.error("--project is required, or set GOOGLE_CLOUD_PROJECT")
+    client = VertexBatchClient(project=args.project, location=args.location)
+    try:
+        run = prepare_run(
+            args.experiment, args.model, args.artifacts_root, client,
+            audio_folder=args.audio_folder, batch_folder=args.batch_folder,
+        )
+        print(describe_run(run))
+        if not args.send:
+            print("\nNothing was sent. Add --send to send it.")
+            return
+        folder = send_run(run, client, Path(args.registry_path), project=args.project, location=args.location)
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"Stopped: {error}") from error
+    print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -143,6 +179,10 @@ def main() -> None:
         except (ValueError, OSError) as error:
             raise SystemExit(f"Nothing was built. {error}") from error
         print(describe_experiment(folder))
+        return
+
+    if args.command == "run-experiment":
+        run_command(parser, args)
         return
 
     project = args.project

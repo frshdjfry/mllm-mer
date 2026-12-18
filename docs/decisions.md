@@ -6,8 +6,8 @@ and give the reason.
 
 ## 2026-12-18 — Building an experiment and sending it are two commands
 
-**Status:** agreed. `build-requests` is in the code; `run-experiment` is next
-(refactor item C14b).
+**Status:** agreed. `build-requests` is in the code, and `run-experiment` for
+Gemini; Qwen and Music Flamingo are next (refactor item C14b).
 
 **Decision.**
 - `build-requests` makes the experiment folder and sends nothing.
@@ -16,6 +16,12 @@ and give the reason.
 - `run-experiment` takes `--audio-folder` for every model: where that model reads
   the audio (a local folder, or a `gs://` address for Gemini). It is recorded in
   `run_info.json`.
+- Gemini's request file and answers go to `gemini-batch-runs/` in the audio's
+  bucket, as before. Without audio there is no bucket to use, so a text-only run
+  names one with `--batch-folder`.
+- `collect-results` finds a run's folder by the job ID in `run_info.json`, and
+  saves the raw answers there. The job list keeps its columns. These runs have
+  no results table until the output refactor (D19-D21).
 - `experiment.json` also records the local folder the experiment was built
   from. It is used only to check the files in Cloud Storage.
 - Run folders carry the time as well as the date (the folder layout below said
