@@ -94,6 +94,10 @@ class QwenRunTest(unittest.TestCase):
         self.experiment = build_experiment("example", self.tmp / "prompt.yaml", self.root, audio_list=self.tmp / "songs.csv",
                                            audio_folder=self.audio, now=NOW)
         self.run_folder = self.experiment / "runs" / RUN
+        # Never read the real .env: the tests must behave the same on every computer.
+        no_env_file = mock.patch.object(qwen_api, "ENV_FILE", self.tmp / "no.env")
+        no_env_file.start()
+        self.addCleanup(no_env_file.stop)
         self.messages = io.StringIO()
         redirect = contextlib.redirect_stderr(self.messages)
         redirect.__enter__()
@@ -322,7 +326,8 @@ class QwenRunTest(unittest.TestCase):
         self.assertNotIn("sk-secret123", str(stopped.exception))
         for path in self.run_folder.iterdir():
             self.assertNotIn("sk-secret123", path.read_text(), path.name)
-        with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-one sk-two"}), self.assertRaisesRegex(ValueError, "a space") as refused:
+        two_words = {"DASHSCOPE_API_KEY": "sk-one sk-two", "QWEN_BASE_URL": "https://example.invalid"}
+        with mock.patch.dict(os.environ, two_words), self.assertRaisesRegex(ValueError, "a space") as refused:
             qwen_api.api_settings()
         self.assertNotIn("sk-one", str(refused.exception))
 
