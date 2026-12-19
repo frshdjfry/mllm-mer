@@ -152,7 +152,7 @@ class QwenRunTest(unittest.TestCase):
             with self.subTest(changes), self.assertRaisesRegex(ValueError, message):
                 self.prepare(**changes)
         real = run_experiment.load_model(MODEL)
-        with mock.patch.object(run_experiment, "load_model", return_value=replace(real, limits={"max_base64_bytes": 100})):
+        with mock.patch.object(run_experiment, "load_model", return_value=replace(real, limits={**real.limits, "max_base64_bytes": 100})):
             with self.assertRaisesRegex(ValueError, "with 2 problems.*\n.*too large to send"):
                 self.prepare()
         (self.audio / "a.wav").write_bytes(b"other")

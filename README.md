@@ -92,6 +92,9 @@ This checks and shows, and sends nothing. Add `--send` to send it. `--audio-fold
 | Qwen | a local folder; each file under 10 MB once encoded | |
 | Music Flamingo | a local folder on the computer with the GPU | `--machine-config` |
 
+**A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
+for Music Flamingo, 3 hours for Qwen, 8.4 hours for Gemini.
+
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
 defaults, listed with their sources in `config/models.yaml`. The one exception: Gemini is
 asked for a summary of its reasoning. There is no seed option, because seeds did not make

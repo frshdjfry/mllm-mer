@@ -50,7 +50,7 @@ detour.
 | `audio.path` | str | `clips/P100.wav` | Path inside the dataset's audio folder (see "Where the audio lives"). |
 | `audio.sha256` | str | `9b1f…` | From the audio list (A9); carried into every output. |
 | `audio.mime_type` | str | `audio/wav` | From the file extension (`infer_mime_type`). |
-| `audio.duration_s` | float | `30.0` | Measured by mllm-mer from the file when `requests.jsonl` is built. For the pre-send length check (C16). |
+| `audio.duration_s` | float | `30.0` | Measured by mllm-mer from the file when `requests.jsonl` is built. `run-experiment` compares it with the model's limit before sending. |
 | `transcription` | str \| null | | Text-only lines only. |
 | `prompt_id` | str | `gems_felt_simple_v2` | |
 | `prompt_instance_id` | str | `gems_felt_simple_v2` | Simple prompts: the `prompt_id` (the old `__base` suffix goes). Templated: `{prompt_id}__item-joy`. |

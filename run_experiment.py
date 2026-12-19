@@ -106,6 +106,7 @@ def prepare_run(
         # The full path, so that a run can be resumed from any folder.
         audio_folder = str(Path(audio_folder).resolve()) if audio_folder else ""
 
+    check_lengths(lines, model)
     native_requests = [format_request(line, model, audio_folder) for line in lines]
     checksums = audio_checksums(lines)
     if checksums and model.backend == "vertex":
@@ -134,6 +135,18 @@ def load_experiment(experiment_id: str, experiments_root: str | Path) -> tuple[P
 def audio_checksums(lines: list[dict[str, Any]]) -> dict[str, str]:
     """Each audio file once, however many requests use it."""
     return {line["audio"]["path"]: line["audio"]["sha256"] for line in lines if line["audio"]}
+
+
+def check_lengths(lines: list[dict[str, Any]], model: ModelConfig) -> None:
+    """No clip may be longer than the model accepts: some models cut the rest off without saying so."""
+    limit = model.limits["max_audio_seconds"]
+    lengths = {line["audio"]["path"]: line["audio"]["duration_s"] for line in lines if line["audio"]}
+    too_long = [f"{path}: {seconds:g} s" for path, seconds in lengths.items() if seconds > limit]
+    if too_long:
+        raise ValueError(
+            f"{len(too_long)} of {len(lengths)} clips are longer than {model.key} accepts ({limit:g} s):\n  {shorten(too_long)}\n"
+            "Nothing is cut or left out for you. Build an experiment without these clips, or with shorter versions of them."
+        )
 
 
 def check_local_copy(checksums: dict[str, str], audio_folder: str, model: ModelConfig) -> None:
@@ -185,8 +198,13 @@ def check_bucket_copy(checksums: dict[str, str], local_folder: str, bucket_folde
 
 def report_problems(problems: list[str], checksums: dict[str, str], audio_folder: str) -> None:
     if problems:
-        shown = "\n  ".join(problems[:10]) + (f"\n  ... and {len(problems) - 10} more" if len(problems) > 10 else "")
-        raise ValueError(f"{len(checksums)} audio files in {audio_folder} were checked, with {len(problems)} problems:\n  {shown}")
+        raise ValueError(
+            f"{len(checksums)} audio files in {audio_folder} were checked, with {len(problems)} problems:\n  {shorten(problems)}")
+
+
+def shorten(items: list[str]) -> str:
+    """The first ten, one per line."""
+    return "\n  ".join(items[:10]) + (f"\n  ... and {len(items) - 10} more" if len(items) > 10 else "")
 
 
 def describe_run(run: PreparedRun) -> str:
@@ -200,6 +218,9 @@ def describe_run(run: PreparedRun) -> str:
         if run.audio_folder else "Audio:      none (text only)",
         f"Settings:   {run.model.settings_sent or 'none'}; everything else is the vendor's default",
     ]
+    if run.audio_folder:
+        longest = max(line["audio"]["duration_s"] for line in run.lines)
+        lines.insert(4, f"Longest:    {longest:g} s; this model accepts up to {run.model.limits['max_audio_seconds']:g} s")
     if not run.model.tested:
         lines.append("Note:       this model has not been tested yet (config/models.yaml); try 2-3 songs first")
     if run.earlier_runs:

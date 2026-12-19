@@ -4,6 +4,21 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-19 — A clip longer than the model accepts stops the whole run (R3)
+
+**Status:** in the code (refactor item C16).
+
+**Decision.** `run-experiment` compares every clip's length with the model's
+`max_audio_seconds` in `config/models.yaml`. If any clip is longer, it names the clips
+and stops before anything is sent. A clip exactly at the limit is accepted.
+
+**Why.**
+- Music Flamingo cuts off everything after 20 minutes and gives only a warning in its
+  log, so the answer would be about part of the song.
+- The earlier plan (R3) was to leave out only the long clips and record an error for each.
+  Then one model would have rated fewer songs than the others, which is easy to miss in
+  the results. Stopping means the song list is changed on purpose, for every model.
+
 ## 2026-12-18 — The temperature, top-p and seed options are removed (R7)
 
 **Status:** in the code (refactor items C14b and C15).
