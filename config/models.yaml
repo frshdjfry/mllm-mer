@@ -45,7 +45,7 @@ models:
   gemini-4-neon:
     backend: vertex
     model_name: gemini-4-neon       # no dated snapshot exists
-    tested: false
+    tested: true
     settings_sent:
       include_thoughts: true
     thoughts_returned: "yes"

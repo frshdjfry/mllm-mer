@@ -13,6 +13,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ sys.path.insert(0, str(REPO))
 import cli  # noqa: E402
 import collect  # noqa: E402
 from experiment import build_experiment  # noqa: E402
+from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
 from run_experiment import prepare_run, send_run  # noqa: E402
 from vertex_batch import VertexBatchClient  # noqa: E402
@@ -280,11 +282,17 @@ class RunExperimentTest(unittest.TestCase):
             cli.main()
         return output.getvalue()
 
+    def test_command_says_when_a_model_is_untested(self) -> None:
+        for tested in (True, False):
+            with mock.patch("run_experiment.load_model", return_value=replace(load_model(MODEL), tested=tested)):
+                output = self.run_cli("--audio-folder", BUCKET_FOLDER)
+            self.assertEqual("not been tested yet" in output, not tested)
+        self.assert_nothing_sent()
+
     def test_command_sends_only_with_send(self) -> None:
         output = self.run_cli("--audio-folder", BUCKET_FOLDER)
         self.assertIn("Nothing was sent. Add --send to send it.", output)
         self.assertIn("2 files in gs://example-bucket/example, every file matches its checksum", output)
-        self.assertIn("not been tested yet", output)
         self.assert_nothing_sent()
         self.assertIn("Sent. Run folder:", self.run_cli("--audio-folder", BUCKET_FOLDER, "--send"))
         self.assertEqual(len(self.gemini.jobs), 1)
