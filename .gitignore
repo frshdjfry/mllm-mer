@@ -7,6 +7,8 @@ work
 # Personal backend configs (copies of config/*.example.yaml)
 config/*.yaml
 !config/*.example.yaml
+# Shared by everyone: the models we run and their documented defaults
+!config/models.yaml
 
 # Python virtual environment
 .venv/

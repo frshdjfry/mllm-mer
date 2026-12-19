@@ -1,0 +1,69 @@
+"""Tests of config/models.yaml and the checks model_config.py makes on it."""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from model_config import check_entry, load_model, load_models  # noqa: E402
+
+VALID = {
+    "backend": "music-flamingo", "model_name": "example/model", "revision": "abc123", "tested": False,
+    "settings_sent": {}, "thoughts_returned": "unknown",
+    "documented_defaults": {"temperature": 1.0, "top_p": 1.0, "top_k": 1, "thinking": "unknown",
+                            "max_output_tokens": 10, "system_prompt": "unknown"},
+    "limits": {"max_audio_seconds": 60}, "sources": ["https://example.com/model"], "checked": "2026-01-01",
+}
+
+
+class ModelsFileTest(unittest.TestCase):
+    def test_every_agreed_model_is_listed_and_valid(self) -> None:
+        self.assertEqual(set(load_models()), {
+            "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite",
+            "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
+        })
+
+    def test_entries_can_be_saved_in_run_info(self) -> None:
+        for model in load_models().values():
+            json.dumps(model.to_dict())
+
+    def test_unknown_model_lists_the_valid_names(self) -> None:
+        with self.assertRaisesRegex(ValueError, "gemini-4-neon"):
+            load_model("gemini-9")
+
+
+class CheckEntryTest(unittest.TestCase):
+    def test_valid_entry_passes(self) -> None:
+        self.assertEqual(check_entry("example", VALID).model_name, "example/model")
+
+    def test_each_mistake_is_refused(self) -> None:
+        mistakes = {
+            "sampling setting": (lambda e: e["settings_sent"].update(temperature=1.0), "temperature"),
+            "answer length": (lambda e: e["settings_sent"].update(max_new_tokens=1024), "max_new_tokens"),
+            "setting of another backend": (lambda e: e["settings_sent"].update(include_thoughts=True), "include_thoughts"),
+            "unknown backend": (lambda e: e.update(backend="other"), "backend"),
+            "no pinned revision": (lambda e: e.pop("revision"), "revision"),
+            "no source": (lambda e: e.update(sources=[]), "sources"),
+            "bad date": (lambda e: e.update(checked="last week"), "checked"),
+            "default left out": (lambda e: e["documented_defaults"].pop("thinking"), "thinking"),
+            "no length limit": (lambda e: e["limits"].clear(), "max_audio_seconds"),
+            "unquoted yes": (lambda e: e.update(thoughts_returned=True), "thoughts_returned"),
+            "misspelt field": (lambda e: e.update(souces=[]), "souces"),
+            "missing field": (lambda e: e.pop("limits"), "limits"),
+        }
+        for name, (break_it, expected) in mistakes.items():
+            with self.subTest(name):
+                entry = copy.deepcopy(VALID)
+                break_it(entry)
+                with self.assertRaisesRegex(ValueError, expected):
+                    check_entry("example", entry)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,131 +1,190 @@
-# Gemini Batch Audio CLI
+# mllm-mer: listening experiments with audio language models
 
-Small Python CLI for running Gemini batch experiments on audio files stored in a GCS bucket or prefix.
-It also supports text-only experiments from a CSV containing `file_id` and `transcription`.
+Plays songs to audio language models, asks them questions about the music, and keeps a
+complete record of what each model was given and what it answered. The same questions go
+to every model:
 
-Batch submission uses the `google.genai` batch API style:
+| Model | Runs on | Names in `config/models.yaml` |
+|---|---|---|
+| Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
+| Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
+| Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` (not run yet) |
 
-- upload local request JSONL to GCS
-- call `client.batches.create(model=..., src=gs://...)`
-- poll with `client.batches.get(...)`
-- download the finished JSONL with `client.files.download(...)`
+**Status (2026-12-18).** The input side is new. `collect-results` saves the raw answers of
+new runs, but they have no results table yet: that is the next part of the work. Why things
+are as they are: `docs/decisions.md`. Every field of the request file: `docs/request-schema.md`.
 
-The project keeps the workflow intentionally simple:
+## How it works
 
-- `submit-experiment`
-  - lists audio files from a dataset `gs://` URI
-  - saves local experiment artifacts
-  - expands prompt specs into prompt instances
-  - builds request JSONL
-  - uploads the JSONL to GCS
-  - submits a Vertex batch job
-  - appends job metadata to a CSV registry
-
-- `submit-text-experiment`
-  - reads a local CSV with `file_id` and `transcription`
-  - saves local experiment artifacts
-  - expands prompt specs into prompt instances
-  - builds request JSONL
-  - uploads the JSONL to GCS
-  - submits a Vertex batch job
-  - appends job metadata to a CSV registry
-
-- `collect-results`
-  - reads the CSV registry
-  - checks uncollected jobs
-  - downloads finished output JSONL files
-  - parses model responses into a normalized long-form CSV
-  - marks the job as collected
-
-## Files
-
-- `cli.py`
-- `schemas.py`
-- `datasets.py`
-- `prompts.py`
-- `request_builder.py`
-- `submit.py`
-- `collect.py`
-- `registry.py`
-- `parser.py`
-- `vertex_batch.py`
+1. **`build-requests`** makes an experiment: one request per song × prompt × trial. Sends nothing.
+2. **`run-experiment`** checks everything and shows what one model would receive. It sends
+   only with `--send`. Run it once per model; every model gets the same requests.
+3. **`collect-results`** fetches the answers of Gemini and Slurm runs when they are ready.
+   Qwen answers while the command runs, so there is nothing to collect.
 
 ## Setup
-
-Before running the CLI, initialize and authorize the `gcloud` CLI:
-
-- Install the Google Cloud SDK and follow the auth steps here:
-  [Initialize and authorize the gcloud CLI](https://docs.cloud.google.com/sdk/docs/install-sdk)
-- Run:
-
-```bash
-gcloud auth application-default login
-```
-
-- Visit Vertex AI in Google Cloud Console and enable it for your project.
-- Clone the project:
 
 ```bash
 git clone https://github.com/frshdjfry/mllm-mer.git
 cd mllm-mer
-```
-
-```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install google-genai google-cloud-storage PyYAML
+pip install google-genai google-cloud-storage PyYAML soundfile "openai>=1.52"
 ```
 
-Typical environment:
+**Gemini.** Install the [gcloud CLI](https://docs.cloud.google.com/sdk/docs/install-sdk), enable
+Vertex AI for your project, then:
 
 ```bash
+gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT="your-project-id"
-export GOOGLE_CLOUD_LOCATION="global"
 ```
 
-## Prompt Specs
+**Qwen.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
+`QWEN_BASE_URL`. Singapore and Beijing have different keys and addresses.
 
-Simple prompt example: [examples/simple_prompt.yaml](/Users/frshd/Documents/Codex/2026-06-12/build-a-small-python-cli-project/examples/simple_prompt.yaml)
+**Music Flamingo.** See [below](#music-flamingo).
 
-Templated prompt example: [examples/templated_emotion_prompt.yaml](/Users/frshd/Documents/Codex/2026-06-12/build-a-small-python-cli-project/examples/templated_emotion_prompt.yaml)
-
-Text input CSV example: [examples/transcriptions.csv](/Users/frshd/Documents/Codex/2026-06-12/build-a-small-python-cli-project/examples/transcriptions.csv)
-
-## Usage
-
-Submit an experiment:
+## 1. Build an experiment
 
 ```bash
-python cli.py submit-experiment \
-  --dataset-uri gs://your-dataset-bucket/audio-prefix \
-  --prompt-spec examples/templated_emotion_prompt.yaml \
-  --model models/gemini-2.5-flash \
-  --trials 3 \
-  --output-uri-prefix gs://your-output-bucket/gemini-batch-runs
+python cli.py build-requests --dataset emma --prompt-spec examples/templated_emotion_prompt.yaml \
+  --audio-list audio_list.csv --audio-folder /Data/you/emma
 ```
 
-Generation settings (both submit commands):
+It prints the experiment's name, `<dataset>__<prompt_id>__<date and time in UTC>`, and the
+first request. Nothing is built if an audio file is missing or does not match its checksum.
 
-- `--temperature` (default `1.0`, the Gemini 3 default; Google advises not
-  lowering it for Gemini 3 models) is sent with every request.
-- `--top-p P` (optional, 0 < P <= 1) samples only from the most likely
-  tokens whose probabilities add up to P (nucleus sampling). Omitted, it is
-  not sent and the model's own default applies. Not allowed with
-  `--temperature 0`.
-- `--seed N` (optional) makes sampling best-effort reproducible: trial `i`
-  uses seed `N + i`, so trials still differ from each other but a re-run
-  with the same `N` should repeat them. Google does not guarantee identical
-  output.
+**The audio list** is a CSV with exactly these columns:
 
-Each parsed result row records `submitted_at`, `temperature`, `top_p`, `seed` and
-`prompt_text_hash` (SHA-256 of the rendered prompt text from the prompt
-spec, as 64 hex characters; any edit to the prompt changes it). For text
-experiments it covers the prompt only, not the transcription appended to
-it. Model answers cannot clash with these columns (see `answer_` below), and
-prompt variables may not use their names.
+| Column | Meaning |
+|---|---|
+| `item_id` | The song's ID, unique in the list. The model never sees it. |
+| `audio_path` | Path inside `--audio-folder`, e.g. `clips/P100.wav` |
+| `sha256` | The file's SHA-256 checksum |
+| `trials` | Optional: how often each prompt is asked about this song (default 1) |
 
-Every row also has the same provenance columns for both backends, so
-Gemini and Music Flamingo results can be compared in one table:
+**For a text-only experiment,** give `--transcriptions` instead: a CSV with `file_id`,
+`transcription` and optionally `trials` ([example](examples/transcriptions.csv)). Gemini and
+Qwen only.
+
+**The prompt spec** is a YAML file: one fixed question ([example](examples/simple_prompt.yaml)),
+or a template asked once per value ([example](examples/templated_emotion_prompt.yaml)).
+
+- **Name the answer's fields in the prompt text.** `response_schema` is not sent to any
+  model; it is there to check the answers afterwards.
+- `audio_position: before` (default) or `after` the prompt text. Music Flamingo always gets
+  the audio first, so it refuses `after`.
+- `text_position: before` (default) or `after`: the same for transcriptions.
+
+## 2. Run it on a model
+
+```bash
+python cli.py run-experiment --experiment <name> --model qwen3.8-omni-flash --audio-folder /Data/you/emma
+```
+
+This checks and shows, and sends nothing. Add `--send` to send it. `--audio-folder` is where
+*this model* reads the audio:
+
+| Model | `--audio-folder` | Also needed |
+|---|---|---|
+| Gemini | `gs://bucket/folder`, a copy of the folder the experiment was built from | The original folder, on the same computer: the bucket's files are checked against it. Without audio: `--batch-folder gs://...` |
+| Qwen | a local folder; each file under 10 MB once encoded | |
+| Music Flamingo | a local folder on the computer with the GPU | `--machine-config` |
+
+**A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
+for Music Flamingo, 3 hours for Qwen, 8.4 hours for Gemini.
+
+**No settings are sent.** Temperature, answer length and the rest stay at each model's own
+defaults, listed with their sources in `config/models.yaml`. The one exception: Gemini is
+asked for a summary of its reasoning. There is no seed option, because seeds did not make
+answers repeatable; use `trials` to measure how much they vary.
+
+### If a Qwen run stops
+
+The answers so far are kept, and the command to continue is printed:
+
+```bash
+python cli.py resume-run --experiment <name> --run <run name> --send
+```
+
+It asks only for the missing answers, with the settings the run started with. Only the
+request in progress when it stopped can be charged twice. A song that Qwen's content
+inspection refuses is logged in `rejected_requests.jsonl`, the run goes on, and that request
+is never sent again. Any other error, such as an overdue account, stops the run.
+
+Qwen only repeats back the model name we asked for, so it does not prove which version
+answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
+
+### Music Flamingo
+
+Needs a GPU with roughly 40 GB of memory, and the pinned environment in
+`requirements-music-flamingo.txt` on that computer. The model is for non-commercial research
+only (NVIDIA OneWay Noncommercial License).
+
+Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
+with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
+submits a Slurm job, `launcher: local` runs straight away. Run `collect-results` on the
+cluster, where `sacct` can see the job.
+
+The model's chat template adds a system prompt of its own (quoted in `config/models.yaml`).
+
+## 3. Collect the answers
+
+```bash
+python cli.py collect-results
+```
+
+## What is saved
+
+```
+outputs/experiments/<experiment>/
+├── inputs/                  the prompt spec and song list, copied unchanged
+├── requests.jsonl           the requests, the same for every model
+├── experiment.json          how it was built: date, code version, checksums, counts
+└── runs/<model>__<time>/
+    ├── run_info.json        model, settings, audio folder, checks, job, dates
+    ├── native_requests.jsonl  exactly what was sent (Qwen: with the audio named, not included)
+    ├── raw_output.jsonl     the answers as returned
+    └── machine_info.json    Music Flamingo only: GPU and software
+outputs/registry/experiments_registry.csv    every job sent
+```
+
+`REPRODUCIBILITY.md` maps this to what reproducibility checklists ask for.
+
+## Code
+
+| File | What it does |
+|---|---|
+| `cli.py` | The commands |
+| `experiment.py`, `neutral_requests.py`, `prompts.py` | Build an experiment |
+| `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
+| `formatters.py` | Turn a request into each model's own format |
+| `run_experiment.py` | Check, send, resume and record a run |
+| `vertex_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
+| `collect.py`, `parser.py`, `registry.py` | Fetch answers, build results tables, list the jobs |
+
+Tests need no network, GPU or key: `python -m unittest discover -s tests`. Snapshots in
+`tests/golden/` show exactly what each model is sent. After an intended change, rewrite them
+with `UPDATE_GOLDEN=1` and review the difference.
+
+## Experiments made before 2026-12-18
+
+They were made with `submit-experiment` and `submit-text-experiment`, which are gone. The
+last version that has them is the git tag `old-submit-commands`. Their results can still be
+collected, and rebuilt from the saved raw answers (which are only read):
+
+```bash
+python cli.py rebuild-results
+```
+
+Their folders hold `input_manifest.json`, `experiment_spec.json`, `prompt_instances.json`,
+`requests.jsonl`, `request_metadata.csv` and `results/`, with the table in
+`results/parsed_long.csv`.
+
+### Columns of the older results tables
+
+Every row has the same provenance columns for every backend:
 
 | Column | Gemini (`vertex`) | Music Flamingo |
 |---|---|---|
@@ -142,8 +201,8 @@ was never sent to Gemini, `not_set` for a seed that was never sent, and
 `code_commit` ends in `+uncommitted` if the code had uncommitted changes.
 
 `schema_keys` says whether the answer used the prompt's `response_schema`
-field names. Gemini is forced to use them; Music Flamingo is only asked to,
-and may write e.g. `"joyful activation"` for `joyful_activation`. Keys are
+field names. In these older runs Gemini was forced to use them; Music Flamingo
+was only asked to, and may write e.g. `"joyful activation"` for `joyful_activation`. Keys are
 never respelled (only prefixed with `answer_`): prevent such answers in the
 prompt (one spelling per field name), and check every row that is not
 `exact` before analysis. `schema_keys` compares the model's own key names,
@@ -155,8 +214,6 @@ without the prefix.
 | `missing: …` | schema fields not answered (also when the answer could not be parsed) |
 | `extra: …` | keys not in the schema, kept as returned |
 | `not_checked` | no saved schema, or the answer is not a JSON object |
-
-### Results table columns (data dictionary)
 
 What each column of `results/parsed_long.csv` holds and where it comes from.
 One row per request: one song × one prompt instance × one trial.
@@ -206,185 +263,3 @@ Tables built before 2026-11-25 have no `answer_` prefix and no
 in Gemini runs whose prompt asked for `"file_id"`, the `file_id` column holds
 the model's guess. `rebuild-results` (below) rebuilds them from the saved raw
 output.
-
-The registry gains `temperature` and `base_seed` columns. An older registry
-is upgraded on the first submit with this version; after that, older
-versions of this CLI cannot read it, so keep using this version.
-
-Collect finished results:
-
-```bash
-python cli.py collect-results
-```
-
-After the results table format changes, rebuild the tables of already
-collected jobs from their saved `results/raw_output.jsonl` (the raw output is
-only read, never changed; `created_at` becomes the rebuild time):
-
-```bash
-python cli.py rebuild-results
-```
-
-Submit a text-only experiment:
-
-```bash
-python cli.py submit-text-experiment \
-  --input-csv examples/transcriptions.csv \
-  --prompt-spec examples/templated_emotion_prompt.yaml \
-  --model models/gemini-2.5-flash \
-  --trials 2 \
-  --output-uri-prefix gs://your-output-bucket/gemini-batch-runs
-```
-
-## Music Flamingo backend (local GPU or Slurm)
-
-`--backend music-flamingo` runs [NVIDIA Music Flamingo](https://huggingface.co/nvidia/music-flamingo-hf)
-with Hugging Face `transformers` on a GPU you control, using the same prompt
-specs, registry, artifacts and results columns as the Gemini backend. Audio
-is read from a local folder; nothing is uploaded. The model is
-non-commercial-research only (NVIDIA OneWay Noncommercial License).
-
-Requirements where the model runs: a GPU with roughly 40 GB of memory (the
-weights are 16.6 GB) and the pinned environment from
-`requirements-music-flamingo.txt` (`python -m pip install -r requirements-music-flamingo.txt`;
-`transformers` is a development commit, as Music Flamingo needs unreleased code). The machine that
-only submits and collects does not need PyTorch.
-
-1. Copy `config/music_flamingo.cambridge-hpc.example.yaml`, fill in your
-   paths, and keep the pinned `model.revision`. Copies of the example are
-   gitignored.
-2. Submit, as a Slurm job (default) or directly on this machine's GPU:
-
-```bash
-python cli.py submit-experiment --backend music-flamingo \
-  --dataset-dir /path/to/anonymised/audio \
-  --prompt-spec examples/simple_prompt.yaml \
-  --backend-config config/my_music_flamingo.yaml \
-  --trials 3 --seed 0 \
-  --launcher slurm        # or: --launcher local
-```
-
-3. Collect as usual with `python cli.py collect-results`. For Slurm jobs, run
-   it on the cluster, where `sacct` can see the job.
-
-What the model actually receives (checked with the pinned processor):
-- Its chat template always places the audio **before** the text, whatever
-  order the request uses, so `audio_position` has no effect for Music
-  Flamingo. Use `audio_position: before` (default) when comparing with Gemini.
-- The template adds a system message, "You are a helpful assistant.".
-- Audio becomes 25 tokens per second (750 tokens per 30 s window).
-- Prompt text must not contain `<sound>`: it is the model's audio placeholder
-  token and duplicates the audio slot. The runner rejects such prompts.
-
-How it works: `submit-experiment` writes `requests.jsonl` in the same format
-as for Gemini, then the launcher (`local_backend.py`) starts the runner
-(`music_flamingo.py`) directly or writes and `sbatch`-submits
-`slurm_job.sh` from the config. The runner writes `results/raw_output.jsonl`
-in Gemini's batch output shape, plus `run_info.json` (model revision, package
-versions, GPU, timings) or `run_failed.txt` with the error. A request without
-a temperature uses the model's own published generation settings
-(`generation_config.json`, which sets no sampling: greedy decoding); the
-settings actually used are recorded in `run_info.json`
-(`effective_generation_config`). `--temperature 0` also means greedy
-decoding; above 0 samples at that temperature, with `--top-p` if given. The
-model card's sampling example uses temperature 0.7 and top_p 0.9.
-
-The registry gains a `backend` column (`vertex` for existing rows); as with
-the earlier columns, an older registry is upgraded once and older versions of
-this CLI cannot read it afterwards.
-
-Offline tests (no GPU, Slurm or network): `python -m unittest discover -s tests`.
-`tests/test_formats.py` locks every file format against golden files in
-`tests/golden/`; after an intentional format change, regenerate them with
-`UPDATE_GOLDEN=1 python -m unittest tests.test_formats` and review the diff.
-Prompt specs may set `audio_position: before` (default) or `after`, and both
-backends send the parts in that order.
-
-## Qwen backend (Alibaba Cloud Model Studio API)
-
-`--backend qwen` sends each request to a Qwen Omni model through Model
-Studio's OpenAI-compatible Chat Completions endpoint, using the same prompt
-specs, registry, artifacts and results columns as the other backends. Tested
-model IDs: `qwen3.5-omni-plus-2026-03-15` and `qwen3.8-omni-flash`.
-
-Use dated snapshot names where they exist, e.g. `qwen3.5-omni-plus-2026-03-15`.
-The plain name `qwen3.5-omni-plus` is an alias that Alibaba can move to a newer
-version. `qwen3.8-omni-flash` has no snapshot, as of 2026-11-24: record the run
-date and treat it as possibly changing. To see the names your key can use, call
-the models list, which is free.
-
-Setup: `pip install "openai>=1.52" PyYAML`, then copy `.env.example` to `.env`
-(gitignored) and fill in `DASHSCOPE_API_KEY` and `QWEN_BASE_URL` (Singapore
-and Beijing keys and URLs differ). The key is read only from the environment
-or `.env`, never from code or the command line.
-
-```bash
-python cli.py submit-experiment --backend qwen \
-  --dataset-dir /path/to/audio \
-  --prompt-spec examples/simple_prompt.yaml \
-  --model qwen3.5-omni-plus-2026-03-15 \
-  --trials 1 --seed 0
-python cli.py collect-results
-```
-
-How it differs from Gemini:
-- Audio is read from a local folder and sent inline as base64 (under 10 MB
-  encoded per file); nothing is uploaded to a bucket.
-- Requests run one by one at submit time (Model Studio has no batch API for
-  these models in Singapore). If a run stops, its registry status is
-  `JOB_STATE_STOPPED`, answers so far stay in `raw_output.jsonl.partial`, and
-  the printed `python -m qwen_api run ...` command resumes it without paying
-  for answered requests again; then run `collect-results`. This also covers
-  Ctrl-C. `collect-results` prints the resume command for stopped runs. A
-  finished run is never run again, because that would re-bill everything.
-  Each attempt is kept in `run_info.json` (`attempts`). If attempts used
-  different code, the `code_commit` column says `mixed: ...`, and each answer
-  records its own commit in `raw_output.jsonl` (`qwen.code_commit`).
-- All audio files are checked (format, size) before anything is sent. A request
-  the API rejects (HTTP 400/422, e.g. content inspection) is logged in
-  `results/rejected_requests.jsonl` and has no results row. The run goes on,
-  and `collect-results` warns about it. If the first 3 requests are all
-  rejected, the run stops, since that points to a settings problem.
-- `response_format: json_object` is sent, so answers are bare JSON (without
-  it, both models wrap JSON in a ```` ```json ```` block, which the parser does
-  not read). Model Studio's docs list it as unsupported in Singapore, but it
-  worked there on 2026-11-24. Unlike Gemini's `responseSchema`, it does not
-  enforce the field names: check `schema_keys`.
-- `max_tokens` and `enable_thinking` are not sent. `qwen3.8-omni-flash` then
-  thinks before answering (its reasoning text is kept in `raw_output.jsonl`
-  under `qwen.reasoning` and costs output tokens); `qwen3.5-omni-plus` does not.
-- `model_served` is the model name Model Studio returned for each answer.
-  Model Studio only echoes the name requested, so this is not independent
-  evidence of which version answered (unlike Gemini's `modelVersion`). Pin a
-  snapshot name instead.
-  `raw_output.jsonl` also keeps token usage, the request id, any reasoning
-  text, and the settings sent (without the audio). `hardware` is
-  `alibaba_hosted`; `results/run_info.json` holds SDK version and token totals.
-
-## Artifacts
-
-Each experiment gets a local directory under `outputs/experiments/<experiment_id>/` with:
-
-- `input_manifest.json`
-- `experiment_spec.json`
-- `prompt_instances.json`
-- `requests.jsonl`
-- `request_metadata.csv`
-- `results/raw_output.jsonl`
-- `results/parsed_long.csv`
-
-The registry lives at:
-
-- `outputs/registry/experiments_registry.csv`
-
-## Notes
-
-- Provider-specific Vertex/Gemini batch logic is isolated in `vertex_batch.py`.
-- Prompt loading and template expansion are isolated in `prompts.py`.
-- CSV registry handling is isolated in `registry.py`.
-- Result normalization is isolated in `parser.py`.
-- The request JSONL is structured in the `google.genai` batch format with `custom_id`, `method=generateContent`, and a `request` payload.
-- Request metadata used for normalized CSV output is kept locally in `request_metadata.csv` and joined back during result collection using `custom_id`.
-- Text-only requests are sent as a single text prompt with the transcription prepended:
-  `Transcription: ...` followed by `Task: ...`
-- For local workflow demos without calling Vertex, set `GEMINI_BATCH_STUB_SUBMIT=true` before running `submit-experiment`.

@@ -1,0 +1,107 @@
+"""Open config/models.yaml, check it, and return the entry for one model.
+
+The YAML file holds the information; this file only reads it. Every entry is
+checked each time, so a mistake stops the program before anything is sent.
+(registry.py is something else: the list of jobs that were submitted.)
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
+
+# The only settings we may choose ourselves, per backend. Anything else, such as
+# temperature, seed or answer length, stays at the vendor's default (docs/decisions.md, 2026-11-24).
+ALLOWED_SETTINGS = {
+    "vertex": {"include_thoughts"},
+    "qwen": set(),
+    "music-flamingo": set(),
+}
+# Every entry must say something about each of these, even if only "unknown".
+REQUIRED_DEFAULTS = {"temperature", "top_p", "top_k", "thinking", "max_output_tokens", "system_prompt"}
+REQUIRED_FIELDS = {
+    "backend", "model_name", "tested", "settings_sent", "thoughts_returned",
+    "documented_defaults", "limits", "sources", "checked",
+}
+OPTIONAL_FIELDS = {"revision"}
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    key: str  # the name used in config/models.yaml and for --model
+    backend: str
+    model_name: str
+    revision: str
+    tested: bool
+    settings_sent: dict[str, Any]
+    thoughts_returned: str
+    documented_defaults: dict[str, Any]
+    limits: dict[str, Any]
+    sources: list[str]
+    checked: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def load_model(key: str, path: Path = MODELS_PATH) -> ModelConfig:
+    """The checked entry for one model."""
+    models = load_models(path)
+    if key not in models:
+        raise ValueError(f"Unknown model {key!r}. Models in {path.name}: {', '.join(sorted(models))}")
+    return models[key]
+
+
+def load_models(path: Path = MODELS_PATH) -> dict[str, ModelConfig]:
+    """Every entry in the file, checked."""
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    entries = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError(f"{path.name} must contain a 'models' mapping with at least one model.")
+    return {key: check_entry(key, entry) for key, entry in entries.items()}
+
+
+def check_entry(key: str, entry: Any) -> ModelConfig:
+    def require(ok: bool, message: str) -> None:
+        if not ok:
+            raise ValueError(f"models.yaml, {key}: {message}")
+
+    require(isinstance(entry, dict), "must be a mapping")
+    missing = REQUIRED_FIELDS - set(entry)
+    unexpected = set(entry) - REQUIRED_FIELDS - OPTIONAL_FIELDS
+    require(not missing, f"missing {sorted(missing)}")
+    require(not unexpected, f"unexpected fields {sorted(unexpected)}")
+    for name in ("settings_sent", "documented_defaults", "limits"):
+        require(isinstance(entry[name], dict), f"{name} must be a mapping")
+
+    backend = entry["backend"]
+    require(backend in ALLOWED_SETTINGS, f"backend must be one of {sorted(ALLOWED_SETTINGS)}")
+    refused = set(entry["settings_sent"]) - ALLOWED_SETTINGS[backend]
+    require(not refused, f"settings_sent may not contain {sorted(refused)}: these stay at the vendor's default")
+    require(backend != "music-flamingo" or bool(entry.get("revision")), "open-weight models need a pinned revision")
+
+    require(isinstance(entry["model_name"], str) and bool(entry["model_name"]), "model_name must be text")
+    require(isinstance(entry["tested"], bool), "tested must be true or false")
+    # An unquoted yes/no in YAML becomes True/False, hence the quotes in the file.
+    require(entry["thoughts_returned"] in ("yes", "no", "unknown"), 'thoughts_returned must be "yes", "no" or unknown')
+    undocumented = REQUIRED_DEFAULTS - set(entry["documented_defaults"])
+    require(not undocumented, f"documented_defaults is missing {sorted(undocumented)} (write unknown if the docs don't say)")
+    seconds = entry["limits"].get("max_audio_seconds")
+    require(type(seconds) in (int, float) and seconds > 0, "limits needs max_audio_seconds, a number above 0")
+
+    sources = entry["sources"]
+    require(isinstance(sources, list) and bool(sources) and all(str(s).startswith("https://") for s in sources),
+            "sources must list at least one https:// page")
+    checked = str(entry["checked"])
+    try:
+        date.fromisoformat(checked)
+    except ValueError:
+        require(False, f"checked must be a date like 2026-12-18, not {checked!r}")
+
+    return ModelConfig(key=key, **{**entry, "revision": entry.get("revision", ""), "checked": checked})

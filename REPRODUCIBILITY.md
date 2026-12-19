@@ -1,25 +1,29 @@
 # Reproducibility: what each run records
 
 Maps the items that reproducibility checklists (e.g. NeurIPS, ACL Responsible
-NLP) ask for to where this CLI records them. Paths are relative to
-`outputs/experiments/<experiment_id>/` unless stated.
+NLP) ask for to where they are recorded. Paths are relative to
+`outputs/experiments/<experiment>/`; `<run>` is `runs/<model>__<time>/`.
 
 | Checklist item | Where it is recorded |
 |---|---|
-| Exact model and version | `experiment_spec.json` → `model`. Music Flamingo: `id@revision` (pinned Hugging Face commit). Gemini: model resource name, plus `modelVersion` on every line of `results/raw_output.jsonl` (the version Google actually served). Both: `model_served` in every results row. |
-| Full prompts | `prompt_instances.json` (every rendered prompt, incl. `audio_position`); `requests.jsonl` (exactly what was sent); `prompt_text_hash` in every results row. |
-| Decoding settings | `temperature`, `top_p` and `seed` in `requests.jsonl`, `request_metadata.csv` and every results row. Music Flamingo: `results/run_info.json` → `effective_generation_config` (everything `generate()` used, including library defaults such as `top_k`). Gemini: settings not sent are Vertex defaults, stated in `experiment_spec.json` → `unset_generation_settings`. Every results row says which applies (`settings_source`); a temperature never sent to Gemini reads `vertex_default`, a seed never sent reads `not_set`. |
-| Random seeds | `--seed N`: trial *i* uses `N + i`; recorded per request. Seeds make sampling repeatable only on the same model version, hardware and software (best effort). |
-| Number of runs and variability | `--trials`; every trial is a separate results row, so spread (e.g. SD across trials) can be reported. |
-| Dates and run times | `submitted_at` (registry and results rows). Music Flamingo: `started_at` / `finished_at` in `results/run_info.json`. |
-| Compute | Music Flamingo: GPU name, CUDA, host, Slurm job id in `results/run_info.json`. Gemini: token counts (`usageMetadata`) in `results/raw_output.jsonl`. Both: `hardware` in every results row. |
-| Software versions | Music Flamingo: `results/environment.txt` (full `pip freeze` of the model's Python) and torch/transformers versions in `run_info.json`. |
-| Which code produced the result | `experiment_spec.json` and `run_info.json` → `code_version` (git commit, branch, uncommitted-changes flag). A run with uncommitted changes is not reproducible from the commit alone. Both: `code_commit` in every results row (`+uncommitted` if so). |
-| Exactly which data | `input_manifest.json`: every file with its path and checksum (`sha256` for local files; GCS `md5_base64` and object `generation` for `gs://` files). |
-| Licences | Music Flamingo: NVIDIA OneWay Noncommercial (research only), see README. Dataset licences belong to the project using this CLI. |
-| Raw outputs kept unaltered | `results/raw_output.jsonl` is stored as returned; parsing never changes model output (see README). Answer keys are never respelled, only prefixed with `answer_` so they cannot overwrite metadata columns; `schema_keys` in every row says whether the answer used exactly the schema's field names. `audio_sha256` identifies the exact audio rated. |
+| Exact model and version | `<run>/run_info.json` → `model` (the whole entry from `config/models.yaml`, with the pinned revision for Music Flamingo) and `models_served` (what the provider said answered; also on every line of `<run>/raw_output.jsonl`). Qwen only repeats back the name requested. |
+| Full prompts | `inputs/prompt_spec.yaml`; `requests.jsonl` (every rendered prompt, with `prompt_text_sha256`); `<run>/native_requests.jsonl` (exactly what was sent). |
+| Settings | None are sent, except that Gemini is asked for a summary of its reasoning. `run_info.json` → `model.settings_sent`, and `model.documented_defaults` with their sources and the date checked. Music Flamingo: `<run>/machine_info.json` → `generation_config`. |
+| Random seeds | None: seeds did not make answers repeatable (`docs/decisions.md`). |
+| Number of runs and variability | `trials` per song in `inputs/`; every trial is its own line. |
+| Dates and run times | `experiment.json` → `created_at`; `run_info.json` → `started_at`, `job.submitted_at`, `collected_at`; Qwen: `attempts`; Music Flamingo: `machine_info.json`. |
+| Compute | Music Flamingo: GPU, host and Slurm job in `machine_info.json`. Gemini and Qwen: token counts in `raw_output.jsonl`. |
+| Software versions | Music Flamingo: `<run>/environment.txt` (every package) and `machine_info.json`. Qwen: Python and `openai` versions in `run_info.json` → `attempts`. |
+| Which code produced the result | `experiment.json`, `run_info.json` and `machine_info.json` → `code_version` (git commit, branch, and whether there were uncommitted changes). With uncommitted changes, the commit alone does not reproduce the run. |
+| Exactly which data | `inputs/audio_list.csv`: every file with its SHA-256, checked when the experiment is built and again before each run (`run_info.json` → `audio_check`). |
+| Requests unchanged since they were built | `experiment.json` → `sha256`, checked before each run. |
+| Licences | Music Flamingo: NVIDIA OneWay Noncommercial (research only). Dataset licences belong to the project using this code. |
+| Raw outputs kept unaltered | `<run>/raw_output.jsonl`. Gemini's lines are as returned. Qwen's and Music Flamingo's hold the answer text as returned, in the same layout as Gemini's. |
 
-Known limits: hosted API models (Gemini) can change or be retired, so exact
-re-runs are not possible in the long term; report `modelVersion` and run
-dates, and variability across trials. Locally run models (Music Flamingo)
-can be re-run from the pinned revision, `environment.txt` and the seed.
+Known limits: models behind an API (Gemini, Qwen) can change or be retired, so an
+exact re-run is not possible in the long term. Report the model served, the run dates
+and the variability across trials. Music Flamingo can be re-run from the pinned
+revision and `environment.txt`.
+
+Experiments made before 2026-12-18 use an older layout. This file at the git tag
+`old-submit-commands` describes it.

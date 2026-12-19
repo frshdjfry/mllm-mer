@@ -1,30 +1,19 @@
 from __future__ import annotations
 
-import os
-import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from datasets import parse_gcs_uri
 from schemas import BatchJobSubmission, utc_now_iso
 
 
-@dataclass(slots=True)
-class StubBatchState:
-    name: str
-
-
-@dataclass(slots=True)
-class StubBatchDest:
-    file_name: str
-
-
-@dataclass(slots=True)
-class StubBatchJob:
-    name: str
-    state: StubBatchState
-    dest: StubBatchDest
+def parse_gcs_uri(uri: str) -> tuple[str, str]:
+    parsed = urlparse(uri)
+    if parsed.scheme != "gs" or not parsed.netloc:
+        raise ValueError(f"Expected a gs:// URI, got: {uri}")
+    if "#" in uri or "?" in uri:  # urlparse drops everything after them, so we would look in another folder
+        raise ValueError(f"A gs:// address cannot contain # or ?: {uri}. Rename the folder in the bucket.")
+    return parsed.netloc, parsed.path.lstrip("/")
 
 
 class VertexBatchClient:
@@ -64,6 +53,15 @@ class VertexBatchClient:
         uris.sort()
         return uris
 
+    def list_md5s(self, folder_uri: str) -> dict[str, str | None]:
+        """MD5 (base64, as Cloud Storage reports it) of every file in a folder, by path inside the folder."""
+        bucket_name, prefix = parse_gcs_uri(folder_uri)
+        prefix = f"{prefix.rstrip('/')}/" if prefix.strip("/") else ""
+        return {
+            blob.name.removeprefix(prefix): blob.md5_hash
+            for blob in self.storage_client.list_blobs(bucket_name, prefix=prefix)
+        }
+
     def submit_batch_job(
         self,
         display_name: str,
@@ -71,16 +69,6 @@ class VertexBatchClient:
         input_jsonl_uri: str,
         output_uri_prefix: str,
     ) -> BatchJobSubmission:
-        if self._stub_enabled():
-            fake_job_id = f"stub-job-{uuid.uuid4().hex[:12]}"
-            return BatchJobSubmission(
-                job_id=fake_job_id,
-                status="JOB_STATE_SUCCEEDED",
-                submitted_at=utc_now_iso(),
-                input_jsonl_uri=input_jsonl_uri,
-                output_uri_prefix=output_uri_prefix,
-            )
-
         batch_job = self.genai_client.batches.create(
             model=model,
             src=input_jsonl_uri,
@@ -95,27 +83,13 @@ class VertexBatchClient:
         )
 
     def get_job_status(self, job_id: str) -> str:
-        if job_id.startswith("stub-job-"):
-            return "JOB_STATE_SUCCEEDED"
         batch_job = self.genai_client.batches.get(name=job_id)
         return self._state_name(batch_job)
 
     def get_batch_job(self, job_id: str) -> Any:
-        if job_id.startswith("stub-job-"):
-            return StubBatchJob(
-                name=job_id,
-                state=StubBatchState(name="JOB_STATE_SUCCEEDED"),
-                dest=StubBatchDest(file_name=f"{job_id}.jsonl"),
-            )
         return self.genai_client.batches.get(name=job_id)
 
     def download_job_output_text(self, batch_job: Any, output_uri_prefix: str | None = None) -> str:
-        if isinstance(batch_job, StubBatchJob):
-            file_name = batch_job.dest.file_name
-            if not file_name:
-                file_name = f"{batch_job.name}.jsonl"
-            return ""
-
         file_name = self._extract_batch_output_file_name(batch_job)
         if file_name:
             content = self.genai_client.files.download(file=file_name)
@@ -143,10 +117,11 @@ class VertexBatchClient:
         raise ValueError("Batch job output is missing both file_name and downloadable GCS outputs.")
 
     def job_is_finished(self, status: str) -> bool:
-        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED"}
+        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED",
+                          "JOB_STATE_EXPIRED"}
 
     def job_succeeded(self, status: str) -> bool:
-        return status == "JOB_STATE_SUCCEEDED"
+        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"}
 
     def _build_storage_client(self, project: str) -> Any:
         from google.cloud import storage
@@ -168,9 +143,6 @@ class VertexBatchClient:
         if isinstance(state, str):
             return state
         return "JOB_STATE_UNKNOWN"
-
-    def _stub_enabled(self) -> bool:
-        return os.environ.get("GEMINI_BATCH_STUB_SUBMIT", "").lower() == "true"
 
     def _extract_batch_output_file_name(self, batch_job: Any) -> str | None:
         dest = self._get_value(batch_job, "dest")

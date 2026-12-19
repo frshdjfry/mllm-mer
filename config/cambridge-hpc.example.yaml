@@ -1,0 +1,27 @@
+# Machine config for `run-experiment --model music-flamingo-2601-hf --machine-config ...`:
+# how to start a job on one computer. The model and its settings come from models.yaml.
+# Copy this file, replace <CRSID> and <SLURM_ACCOUNT>, and keep the copy out of git
+# (config/*.yaml is ignored). Nothing here is secret; do not add passwords or tokens.
+
+launcher: slurm              # slurm = submit a job; local = run on this computer's own GPU
+
+runtime:
+  # Where the model's weights are downloaded once and reused.
+  hf_home: /rds/user/<CRSID>/hpc-work/.cache/huggingface
+
+# Used with launcher: local. null = the Python running the command.
+local:
+  python: null
+
+# Used with launcher: slurm (Cambridge CSD3, Ampere A100 GPUs).
+slurm:
+  account: <SLURM_ACCOUNT>   # your GPU project account (ask its owner for approval)
+  partition: ampere
+  gres: gpu:1                # null for a CPU-only job
+  time: "00:30:00"           # a job that takes longer is stopped; raise it for larger experiments
+  python: /rds/user/<CRSID>/hpc-work/envs/music-flamingo/bin/python
+  extra_sbatch: []           # e.g. ["--mail-type=END", "--mail-user=<CRSID>@cam.ac.uk"]
+  setup: |
+    . /etc/profile.d/modules.sh
+    module purge
+    module load rhel8/default-amp

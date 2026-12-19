@@ -1,16 +1,18 @@
 [project]
 name = "gemini-batch-audio-cli"
 version = "0.1.0"
-description = "Small CLI for running Gemini batch experiments over audio files in GCS."
+description = "Listening experiments with audio language models (Gemini, Qwen Omni, Music Flamingo)."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "google-genai>=1.20.0",
   "google-cloud-storage>=2.16.0",
   "PyYAML>=6.0.1",
+  "soundfile>=0.13.1",
 ]
 
 [project.optional-dependencies]
+qwen = ["openai>=1.52"]
 # Only needed where the music-flamingo runner itself runs (the GPU machine).
 # For the exact tested versions use requirements-music-flamingo.txt.
 music-flamingo = [

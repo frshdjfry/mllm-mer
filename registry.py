@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import csv
+import fcntl
 import os
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from schemas import BatchJobRecord
@@ -10,34 +13,36 @@ from schemas import BatchJobRecord
 REGISTRY_FIELDS = list(BatchJobRecord.__dataclass_fields__.keys())
 
 
-def ensure_registry_exists(path: Path) -> None:
+@contextlib.contextmanager
+def only_one_writer(path: Path) -> Iterator[None]:
+    """Other commands wait while one changes the job list. Without this, two at once undo each other's rows."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        return
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=REGISTRY_FIELDS)
-        writer.writeheader()
+    with path.with_name(f".{path.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def check_registry(path: Path) -> None:
+    """Can the job list be read and written? Asked before sending, when it can still be put right."""
+    with only_one_writer(path):
+        read_registry(path)
+        tempfile.TemporaryFile(dir=path.parent).close()  # write_registry makes a new file here
 
 
 def append_registry_record(path: Path, record: BatchJobRecord) -> None:
-    ensure_registry_exists(path)
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        header = next(csv.reader(handle), [])
-    if header != REGISTRY_FIELDS:
-        # Registry from before new columns were added: upgrade the header once
-        # so the new row does not land under misaligned columns.
+    with only_one_writer(path):
         write_registry(path, read_registry(path) + [record])
-        return
-    with path.open("a", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=REGISTRY_FIELDS)
-        writer.writerow(record.__dict__)
 
 
 def read_registry(path: Path) -> list[BatchJobRecord]:
-    ensure_registry_exists(path)
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        return [BatchJobRecord(**row) for row in reader]
+    if not path.exists():
+        return []
+    # utf-8-sig: Excel puts a hidden mark at the start of a CSV file.
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        try:
+            return [BatchJobRecord(**row) for row in csv.DictReader(handle)]
+        except TypeError as error:  # a column is missing or unknown
+            raise ValueError(f"The job list {path} cannot be read; was it edited by hand? ({error})") from error
 
 
 def write_registry(path: Path, records: list[BatchJobRecord]) -> None:
@@ -60,20 +65,22 @@ def write_registry(path: Path, records: list[BatchJobRecord]) -> None:
 
 
 def mark_job_collected(path: Path, job_id: str, status: str) -> None:
-    records = read_registry(path)
-    for record in records:
-        if record.job_id == job_id:
-            record.result_collected = "true"
-            record.status = status
-    write_registry(path, records)
+    with only_one_writer(path):
+        records = read_registry(path)
+        for record in records:
+            if record.job_id == job_id:
+                record.result_collected = "true"
+                record.status = status
+        write_registry(path, records)
 
 
 def update_job_status(path: Path, job_id: str, status: str) -> None:
-    records = read_registry(path)
-    for record in records:
-        if record.job_id == job_id:
-            record.status = status
-    write_registry(path, records)
+    with only_one_writer(path):
+        records = read_registry(path)
+        for record in records:
+            if record.job_id == job_id:
+                record.status = status
+        write_registry(path, records)
 
 
 def pending_collection_records(path: Path) -> list[BatchJobRecord]:

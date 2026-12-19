@@ -45,7 +45,7 @@ def parse_output_jsonl_text(
     rows: list[dict[str, str]] = []
     created_at = utc_now_iso()
 
-    for line in output_text.splitlines():
+    for line in output_text.split("\n"):  # splitlines() would also split at rare characters inside an answer
         if not line.strip():
             continue
         payload = json.loads(line)

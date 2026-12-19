@@ -4,6 +4,286 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-19 — One retry when a request gets no usable answer
+
+**Status:** decided, not in the code yet (output refactor, D24). Until then, a refused
+request is not sent again.
+
+**Decision.** A request that was refused, or whose answer is empty or unreadable, may be sent
+once more, unchanged: same audio, prompt and settings. This holds for every model. Both
+attempts are kept. The second is used only if the first gave no usable answer, and results
+say which attempt they come from. Failure rates are reported from the first attempt.
+
+**Why.**
+- It is the rule lalm-mer-bench already used for its preliminary runs. The refactor plan of
+  2026-12-16 said never to ask again, which contradicted it.
+- A retry can help: Qwen answered 2 of 3 requests whose first answer its content inspection
+  had stopped, but 0 of 4 where it refused the song itself (November 2026; small numbers).
+- The limit of one, and never retrying because of the ratings, keep this from becoming
+  re-running until the results look better.
+
+## 2026-12-19 — What happens when a run goes wrong
+
+**Status:** in the code, after an independent review of pull request 7.
+
+- **Refused songs.** Only a refusal by Qwen's content inspection is logged and passed over.
+  `resume-run` does not send it again (see the retry rule above). Any other error stops the
+  run, because an account or settings problem would be the same for every song. The run can
+  be resumed, and the request it stopped at then goes last.
+- **An answer that breaks off** (no reason given for stopping) is a failed call and is
+  asked for again, like a lost connection. This can be charged twice.
+- **A request counts as answered** only if it has answer text. Reasoning alone, an empty
+  answer or a blocked one does not count. `run_info.json` names the requests without an
+  answer and any that were answered twice.
+- **Gemini jobs that expired, were cancelled or only partly succeeded** are collected with
+  the answers they have, and their status is recorded.
+- **Audio is checked again when it is used:** each file just before it is sent to Qwen or
+  given to Music Flamingo. For Gemini it is only checked before sending, because Google
+  reads the bucket later: do not change files there while a job is running.
+
+## 2026-12-19 — A clip longer than the model accepts stops the whole run (R3)
+
+**Status:** in the code (refactor item C16).
+
+**Decision.** `run-experiment` compares every clip's length with the model's
+`max_audio_seconds` in `config/models.yaml`. If any clip is longer, it names the clips
+and stops before anything is sent. A clip exactly at the limit is accepted.
+
+**Why.**
+- Music Flamingo cuts off everything after 20 minutes and gives only a warning in its
+  log, so the answer would be about part of the song.
+- The earlier plan (R3) was to leave out only the long clips and record an error for each.
+  Then one model would have rated fewer songs than the others, which is easy to miss in
+  the results. Stopping means the song list is changed on purpose, for every model.
+
+## 2026-12-18 — The temperature, top-p and seed options are removed (R7)
+
+**Status:** in the code (refactor items C14b and C15).
+
+**Decision.** No command can set a temperature, top-p or seed any more, for any model.
+The old submit commands are removed with them. The last version that has them is the git
+tag `old-submit-commands`.
+
+**This replaces** one line of the 2026-11-24 decision on vendor defaults, which kept
+`--temperature` and `--top-p` as explicit overrides.
+
+**Why.**
+- Gemini 4 ignores these settings, so the option would have looked as if it worked.
+- Neither a seed nor temperature 0 made answers repeatable (2026-11-24 decision).
+  Repeated trials measure the variation instead.
+- An option that exists can be used by accident. An experiment about temperature would be
+  a new decision here, and a new entry in `config/models.yaml`.
+
+**Older experiments** still collect and rebuild as before.
+
+## 2026-12-18 — How Music Flamingo 2601 runs
+
+**Status:** in the code, tested with fakes only. Check on the first real run (C17).
+
+- **Software:** the public `transformers` package has had the model's class
+  (`MusicFlamingoForConditionalGeneration`) since version 5.5.0, and so does the
+  development version pinned in `requirements-music-flamingo.txt`. NVIDIA's own
+  copy, which the model card mentions, is not needed.
+- **Settings:** the model is given the request and nothing else. Its answer
+  length (2048) and number format (bfloat16) are the ones published with it. The
+  old runner set 1024 and bfloat16 itself.
+- **Where it runs** is in a machine config (`--machine-config`, example in
+  `config/cambridge-hpc.example.yaml`), which may not name a model: that comes
+  from `config/models.yaml` only.
+- **An answer cut off at the length limit** is marked `MAX_TOKENS` in the raw
+  output, so it can be counted later.
+- **Text-only experiments are refused** until we decide whether to do them.
+- **A run that stops cannot be resumed yet;** it has to be started again.
+
+## 2026-12-18 — Building an experiment and sending it are two commands
+
+**Status:** agreed and in the code for all three backends (refactor item C14b).
+Music Flamingo has only been tested with fakes; its first real run is C17.
+
+**Decision.**
+- `build-requests` makes the experiment folder and sends nothing.
+- `run-experiment` sends one experiment to one model. It checks everything,
+  shows what would be sent, and stops; it sends only with `--send`.
+- `run-experiment` takes `--audio-folder` for every model: where that model reads
+  the audio (a local folder, or a `gs://` address for Gemini). It is recorded in
+  `run_info.json`.
+- Gemini's request file and answers go to `gemini-batch-runs/` in the audio's
+  bucket, as before. Without audio there is no bucket to use, so a text-only run
+  names one with `--batch-folder`.
+- `collect-results` finds a run's folder by the job ID in `run_info.json`, and
+  saves the raw answers there. The job list keeps its columns. These runs have
+  no results table until the output refactor (D19-D21).
+- A Qwen run that stops is continued with `resume-run`. It keeps the answers it
+  has, and uses the model settings and audio folder saved in `run_info.json`. If
+  the code would now write the requests differently, it refuses: one run never
+  mixes two versions. It also refuses while the run is still going in another
+  window. Only the request in progress when a run stopped can be charged twice.
+- `experiment.json` also records the local folder the experiment was built
+  from. It is used only to check the files in Cloud Storage.
+- Run folders carry the time as well as the date (the folder layout below said
+  date only), so one model can be run twice on one day.
+
+**Why.**
+- One set of requests goes to every model, so it is built once and then sent
+  several times.
+- Nothing is paid for, and no audio leaves the computer, by a mistyped command.
+- The audio folder differs between computers, so it is given for each run
+  instead of being written into the requests.
+
+## 2026-12-18 — One fixed format for the audio list; what was sent is kept as JSONL
+
+**Status:** agreed. The audio list is read by `neutral_requests.py`. The record
+of what was sent comes with refactor item C14b.
+
+**Decision.**
+- lalm-mer-bench writes the audio list in one fixed CSV format: `item_id`,
+  `audio_path`, `sha256` and an optional `trials`. mllm-mer refuses any other
+  columns. Details: `docs/request-schema.md`, "Input files".
+- `native_requests.jsonl`, our record of what each model was sent, is JSONL.
+- The code that turns a request line into one model's format is called a
+  *formatter* (entries below said "translator"; the wording is updated).
+
+**Why.**
+- One fixed format means no guessing. A misspelt optional column would
+  otherwise be ignored and quietly change the number of trials.
+- Only Gemini's batch jobs need a JSONL file. We use it for every model because
+  a record needs one line per request, saved as the run goes, so a crashed run
+  keeps what it has and each line can be matched to its answer.
+
+## 2026-12-18 — Music Flamingo uses its own maximum answer length
+
+**Status:** agreed. It is in `config/models.yaml`. The runner still sends 1024
+until it reads that file (refactor item C14b).
+
+**Decision.** Send Music Flamingo no maximum answer length, so its own default
+of 2048 tokens applies (`max_new_tokens` in `generation_config.json`, revision
+`6b5be086d52f65a1e204cb0faf70bf54e2741ecd` of `nvidia/music-flamingo-2601-hf`).
+This replaces the 1024 in our backend config (see 2026-11-24, open-weight models).
+
+**Why.** 1024 was kept because we thought the model needed a value from us. It
+doesn't. Sending nothing applies the same rule to every model, and makes it less
+likely that a long answer is cut off.
+
+**Timing.** Decided before any run of this checkpoint. Earlier Music Flamingo
+runs used the original checkpoint with 1024, and were already not comparable.
+
+**Also found while checking (no decision needed).**
+- When we send no system prompt, the model's chat template adds its own, which
+  begins "You are Music Flamingo, a multimodal assistant". This is the vendor's
+  default, so we keep it; the full text is in `config/models.yaml`.
+- The chat template always puts the audio before the text. `audio_position:
+  after` therefore has no effect on Music Flamingo, in this checkpoint or the
+  original one.
+
+## 2026-12-18 — One neutral request file per experiment, sent unchanged to every model
+
+**Status:** agreed. It will be built in the input refactor (C14). Fields,
+examples and folder tree: `docs/request-schema.md`.
+
+**Decision.**
+- **One `requests.jsonl` per experiment**, one line per song × prompt
+  instance × trial, with `schema_version` on every line. It holds no model
+  name and no model settings; each model's formatter adds those from the
+  model registry. The same file goes to every model.
+- **Request IDs** are `{file_id}__{prompt_instance_id}__t{trial}`, with
+  trials counted from 1. The experiment ID gets the date and time.
+- **Audio:** one master copy (on `/Data` on a CMS PC) and copies with the
+  same layout (the Cloud Storage bucket for Gemini, a GPU machine for local
+  models). Each line stores the path inside the dataset folder; each run is
+  told where that folder is. Before a run, every copy is checked against
+  the audio list's checksums, and a mismatch stops the run. Only SHA-256 is
+  stored; for the bucket, the master's MD5 is computed on the spot and
+  compared with the MD5 Cloud Storage reports.
+- **Text-only lines:** one text part, transcription first, then the prompt.
+- **Experiment folder:** `inputs/` (the prompt spec and audio list, copied
+  unchanged), `requests.jsonl`, `experiment.json` (ID, date, code commit,
+  `schema_version`, checksums, counts), and `runs/<model_key>__<date>/` for
+  each model run (`run_info.json`, native requests, raw output, normalised
+  records). `input_manifest.json`, `prompt_instances.json`,
+  `experiment_spec.json` and `request_metadata.csv` are dropped.
+
+**Why.**
+- Sending one file to every model shows that all models got the same
+  input: each run can check the file's checksum against `experiment.json`.
+- Paths inside the dataset folder let one file work on every machine;
+  checking checksums makes the copies safe to use.
+- Cloud Storage reports MD5 but not SHA-256, so comparing MD5 avoids
+  downloading every bucket file, while one stored checksum type (SHA-256,
+  as in lalm-mer-bench) keeps the records simple.
+- The dropped files repeat what `requests.jsonl` holds, so they could only
+  disagree with it. The copied inputs and the code commit are enough to
+  rebuild `requests.jsonl` exactly.
+- Model and settings belong to a run, not to the experiment, because one
+  experiment goes to several models. Run folders carry the date, so a later
+  run of the same model adds a folder instead of overwriting the first.
+
+**Not yet decided.** Where the shared results table goes (output side, D20),
+and whether the new code still reads folders in the old layout.
+
+## 2026-12-17 — Every model is pinned to a dated snapshot where one exists
+
+**Status:** agreed. It goes into the model registry (`config/models.yaml`) in the input refactor.
+
+**Decision.** For every model, not only Qwen (see 2026-11-25), request a dated
+snapshot name wherever the vendor offers one. Where there is none, use the plain
+name and record the run date plus anything the API reports about the version
+(e.g. Gemini's `modelVersion`). For open-weight models, pin the exact checkpoint
+revision (the Hugging Face commit).
+
+**Why.** A plain model name is an alias that the vendor can point at a newer
+version without telling us, so the same name could give different answers on
+different dates. A dated name stays fixed.
+
+**Current state (checked 2026-12-17).**
+- `qwen3.5-omni-plus-2026-03-15` is the newest Chat Completions snapshot.
+  Source: https://www.alibabacloud.com/help/en/model-studio/omni
+- `qwen3.8-omni-flash` has no snapshot.
+- Gemini 4 Hydrogen, Gemini 4 Neon and Gemini 3.5 Flash-Lite have no snapshots
+  (audit addendum 2026-12-16, N9).
+
+**Consequence.** Results from models without a snapshot can only be tied to a
+date, not to a fixed version.
+
+## 2026-12-17 — Every batch request line carries a custom ID
+
+**Status:** in the code for Gemini batches and the Qwen runner
+(request_builder.py:137, qwen_api.py). It stays in the input refactor.
+
+**Decision.** Each request line in a batch job carries a unique ID, our
+`request_id` (experiment, file, prompt and trial), in the vendor's ID field
+(`custom_id`). Answers are matched to requests by this ID only, never by their
+order.
+
+**Why.** Batch jobs can return answers in a different order from the requests.
+The ID lets us match each answer to its song, prompt and trial. The model
+never sees it: the ID sits beside the request, not inside the message.
+
+## 2026-12-17 — Text-only runs: the position of the text is set in the prompt spec
+
+**Status:** agreed. It will be built with the text-only formatters (refactor C18).
+
+**Decision.** A prompt-spec field `text_position` (like the existing
+`audio_position`) says whether the transcription comes before or after the
+prompt. ~~The default is `after` (prompt first, then the transcription), which is
+what the code already does (request_builder.py:167–168).~~ See the revision below.
+
+**Why.** The order of the parts can change the answers, so it must be a
+recorded choice for each experiment rather than hidden in the code.
+
+**Revision (2026-12-17, same day, before any text-only run).** The default is
+`before`: the transcription comes first, then the prompt. Audio and text-only
+runs then share one rule, music first, then the question. The `after`
+default above would have put the audio first in audio runs but the
+transcription last in text-only runs, so a difference between the two could
+partly come from the order.
+- The audio default (`audio_position: before`) is unchanged, so the prelim
+  audio runs stay comparable on this point.
+- Most of Gemini's documentation examples also put the audio before the text
+  (backend audit G12).
+- This changes the code: request_builder.py:167–168 currently puts the prompt
+  first. The README already describes transcription first.
+- No text-only results existed, so this is a correction, not a deviation.
+
 ## 2026-11-25 — Answer columns get an `answer_` prefix; results gain `audio_sha256`
 
 **Status:** in the code (parser.py).
@@ -92,7 +372,8 @@ without notice:
 
 **Code changes needed:**
 - `--temperature` must stop defaulting to 1.0 and must not be sent unless given.
-- `--temperature` and `--top-p` may stay as explicit overrides for experiments.
+- ~~`--temperature` and `--top-p` may stay as explicit overrides for experiments.~~
+  Replaced 2026-12-18: both are removed, see that entry.
   Any run that uses them deviates from this decision and must be logged here.
 - These are shared CLI and backend files. Make the change on top of `master`
   after the pending backend PRs are merged, not only on `qwen-backend`.

@@ -1,0 +1,263 @@
+"""Tests of running an experiment on Music Flamingo (run_experiment.py, music_flamingo.py, local_backend.py).
+
+No GPU, no Slurm and no model: each is replaced by a fake.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+import cli  # noqa: E402
+import local_backend  # noqa: E402
+import music_flamingo  # noqa: E402
+from collect import run_collect_results  # noqa: E402
+from experiment import build_experiment  # noqa: E402
+from local_backend import LocalGpuClient, load_machine_config  # noqa: E402
+from model_config import load_model  # noqa: E402
+from registry import read_registry  # noqa: E402
+from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
+
+NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
+EXPERIMENT = "example__test_v1__20260102T0304"
+MODEL = "music-flamingo-2601-hf"
+EXAMPLE_CONFIG = REPO / "config/cambridge-hpc.example.yaml"
+PROMPT = "prompt_id: test_v1\nkind: simple\nprompt_text: |\n  Rate joy from 0 to 100.\nresponse_schema:\n  joy: number\n"
+
+
+def fake_answer(conversation: list[dict]) -> dict:
+    """Answers with the name of the audio file it was given."""
+    return {"text": json.dumps({"heard": Path(conversation[0]["content"][0]["path"]).name}), "output_tokens": 7, "finish_reason": "STOP"}
+
+
+class FlamingoRunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        self.root = self.tmp / "outputs/experiments"
+        self.registry = self.tmp / "outputs/registry/jobs.csv"
+        self.audio = self.tmp / "audio"
+        self.audio.mkdir()
+        rows = ["item_id,audio_path,sha256"]
+        for name in ("a", "b"):
+            path = self.audio / f"{name}.wav"
+            with wave.open(str(path), "wb") as handle:
+                handle.setparams((1, 2, 8000, 0, "NONE", ""))
+                handle.writeframes(name.encode() * 16000)
+            rows.append(f"{name},{name}.wav,{hashlib.sha256(path.read_bytes()).hexdigest()}")
+        (self.tmp / "songs.csv").write_text("\n".join(rows) + "\n")
+        (self.tmp / "prompt.yaml").write_text(PROMPT)
+        self.experiment = build_experiment("example", self.tmp / "prompt.yaml", self.root, audio_list=self.tmp / "songs.csv",
+                                           audio_folder=self.audio, now=NOW)
+        self.run_folder = self.experiment / "runs" / f"{MODEL}__20260102T0304"
+        self.slurm_config = self.tmp / "hpc.yaml"
+        self.slurm_config.write_text(EXAMPLE_CONFIG.read_text().replace("<CRSID>", "abc123").replace("<SLURM_ACCOUNT>", "test-account"))
+        self.local_config = self.tmp / "here.yaml"
+        self.local_config.write_text("launcher: local\nruntime:\n  hf_home: /models\n")
+
+    def prepare(self, **changes):
+        inputs = {"experiment_id": EXPERIMENT, "model_key": MODEL, "experiments_root": self.root, "audio_folder": str(self.audio)}
+        return prepare_run(**{**inputs, **changes})
+
+    def send(self, config: Path, run) -> Path:
+        """run stands in for subprocess.run, which would start Slurm or the model."""
+        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess)
+        with mock.patch.object(local_backend, "subprocess", fake):
+            return send_run(self.prepare(), LocalGpuClient(load_machine_config(config)), self.registry, now=NOW)
+
+    def info(self) -> dict:
+        return json.loads((self.run_folder / "run_info.json").read_text())
+
+    def run_model(self, answer=fake_answer) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            music_flamingo.run_folder(self.run_folder, answer=answer)
+
+    # --- as a Slurm job --------------------------------------------------------
+
+    def test_slurm_job_from_submitting_to_collecting(self) -> None:
+        sbatch = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="4242;cluster\n"))
+        self.assertEqual(self.send(self.slurm_config, sbatch), self.run_folder)
+        self.assertEqual(sbatch.call_args.args[0], ["sbatch", "--parsable", str((self.run_folder / "slurm_job.sh").resolve())])
+        script = (self.run_folder / "slurm_job.sh").read_text()
+        for expected in ("#SBATCH --account test-account", "#SBATCH --gres=gpu:1", "export HF_HOME=/rds/user/abc123/",
+                         f"#SBATCH --output={self.run_folder.resolve()}/slurm-%j.out",
+                         f"/rds/user/abc123/hpc-work/envs/music-flamingo/bin/python -m music_flamingo run-folder --run {self.run_folder.resolve()}"):
+            self.assertIn(expected, script)
+        self.assertEqual((self.info()["status"], self.info()["job"]["job_id"]), ("JOB_STATE_PENDING", "slurm:4242"))
+        self.assertEqual(self.info()["machine_config"]["slurm"]["partition"], "ampere")
+
+        def collect(state: str) -> list[str]:
+            with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value=state), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                return run_collect_results(self.registry, self.root, None, "global")
+
+        self.assertEqual(collect("JOB_STATE_RUNNING"), [])
+        self.run_model()
+        self.assertEqual(collect("JOB_STATE_SUCCEEDED"), [EXPERIMENT])
+        self.assertEqual((self.info()["status"], self.info()["requests_answered"]), ("JOB_STATE_SUCCEEDED", 2))
+        self.assertEqual(self.info()["models_served"], ["nvidia/music-flamingo-2601-hf@6b5be086d52f65a1e204cb0faf70bf54e2741ecd"])
+
+    def test_the_model_answers_each_request_about_its_own_song(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        self.run_model()
+        lines = [json.loads(line) for line in (self.run_folder / "raw_output.jsonl").read_text().splitlines()]
+        heard = {line["custom_id"]: json.loads(line["response"]["candidates"][0]["content"]["parts"][0]["text"])["heard"] for line in lines}
+        self.assertEqual(heard, {"a__test_v1__t1": "a.wav", "b__test_v1__t1": "b.wav"})
+        machine = json.loads((self.run_folder / "machine_info.json").read_text())
+        for field in ("host", "code_version", "started_at", "finished_at"):
+            self.assertIn(field, machine)
+        self.assertTrue((self.run_folder / "environment.txt").is_file())
+
+    def test_slurm_refusing_the_job_is_explained(self) -> None:
+        refused = subprocess.CalledProcessError(1, "sbatch", stderr="sbatch: error: Invalid account\n")
+        with self.assertRaisesRegex(ValueError, "Slurm refused the job: sbatch: error: Invalid account"):
+            self.send(self.slurm_config, mock.Mock(side_effect=refused))
+        self.assertEqual(self.info()["status"], "sending failed")
+        self.assertFalse(self.registry.exists())
+
+    # --- on this computer ------------------------------------------------------
+
+    def run_here(self, answer):
+        """Stands in for starting the runner as its own program."""
+        def run(command, cwd, env):
+            self.assertEqual(command[1:], ["-m", "music_flamingo", "run-folder", "--run", str(self.run_folder.resolve())])
+            self.assertEqual((cwd, env["HF_HOME"]), (REPO, "/models"))
+            try:
+                self.run_model(answer)
+            except RuntimeError:
+                return subprocess.CompletedProcess(command, 1)
+            return subprocess.CompletedProcess(command, 0)
+        return run
+
+    def test_running_here_needs_no_collecting(self) -> None:
+        self.send(self.local_config, self.run_here(fake_answer))
+        self.assertEqual((self.info()["status"], self.info()["requests_answered"]), ("JOB_STATE_SUCCEEDED", 2))
+        self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
+
+    def test_a_failed_run_says_where_the_reason_is(self) -> None:
+        answers = iter([fake_answer, None])
+
+        def second_fails(conversation):
+            answer = next(answers)
+            if answer is None:
+                raise RuntimeError("CUDA out of memory")
+            return answer(conversation)
+
+        with self.assertRaisesRegex(RunStopped, "after 1 of 2 answers.*run_failed.txt"):
+            self.send(self.local_config, self.run_here(second_fails))
+        self.assertIn("CUDA out of memory", (self.run_folder / "run_failed.txt").read_text())
+        self.assertFalse((self.run_folder / "raw_output.jsonl").exists())
+        self.assertEqual(self.info()["status"], "JOB_STATE_FAILED")
+
+    def test_audio_changed_while_the_job_waited_is_not_used(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        (self.audio / "b.wav").write_bytes((self.audio / "a.wav").read_bytes())
+        answer = mock.Mock(side_effect=fake_answer)
+        with self.assertRaisesRegex(ValueError, "b.wav.*changed"):
+            self.run_model(answer)
+        self.assertEqual(answer.call_count, 1)
+        self.assertFalse((self.run_folder / "raw_output.jsonl").exists())
+
+    def test_ctrl_c_is_not_recorded_as_failed_sending(self) -> None:
+        def interrupted(command, cwd, env):
+            with contextlib.suppress(KeyboardInterrupt):
+                self.run_model(mock.Mock(side_effect=[fake_answer([{"content": [{"path": "a.wav"}]}]), KeyboardInterrupt()]))
+            raise KeyboardInterrupt
+
+        with self.assertRaisesRegex(RunStopped, "(?s)interrupted.*1 of 2 answers.*start again"):
+            self.send(self.local_config, interrupted)
+        self.assertEqual(self.info()["status"], "interrupted")
+
+    # --- checks before sending -------------------------------------------------
+
+    def test_machine_config_is_checked(self) -> None:
+        for text, message in (
+            (EXAMPLE_CONFIG.read_text(), "placeholders"),
+            ("launcher: local\nmodel:\n  id: x\n", r"remove \['model'\]"),
+            ("slurm: {}\n", "must say launcher"),
+            ("launcher: slurm\nslurm:\n  account: a\n", "missing slurm.partition, slurm.time, slurm.python"),
+        ):
+            path = self.tmp / "bad.yaml"
+            path.write_text(text)
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                load_machine_config(path)
+
+    def test_text_only_is_refused(self) -> None:
+        (self.tmp / "lyrics.csv").write_text("file_id,transcription\nL1,Some words\n")
+        name = build_experiment("lyrics", self.tmp / "prompt.yaml", self.root, transcriptions=self.tmp / "lyrics.csv", now=NOW).name
+        with self.assertRaisesRegex(ValueError, "no text-only experiments yet"):
+            self.prepare(experiment_id=name, audio_folder="")
+
+    def test_command(self) -> None:
+        def run_cli(*arguments: str) -> str:
+            output = io.StringIO()
+            command = ["cli.py", "run-experiment", "--experiment", EXPERIMENT, "--audio-folder", str(self.audio),
+                       "--artifacts-root", str(self.root), "--registry-path", str(self.registry), *arguments]
+            with mock.patch.object(sys, "argv", command), contextlib.redirect_stdout(output):
+                cli.main()
+            return output.getvalue()
+
+        config = ("--machine-config", str(self.slurm_config))
+        self.assertIn("Nothing was sent.", run_cli("--model", MODEL, *config))
+        self.assertFalse((self.experiment / "runs").exists())
+        for arguments, message in ((("--model", MODEL), "--machine-config is required for Music Flamingo"),
+                                   (("--model", "qwen3.8-omni-flash", *config), "--machine-config is only for Music Flamingo")):
+            with self.subTest(message), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as errors:
+                run_cli(*arguments)
+            self.assertIn(message, errors.getvalue())
+
+    # --- the model itself, replaced by a fake transformers -----------------------
+
+    def test_the_model_is_pinned_and_gets_no_settings_from_us(self) -> None:
+        class Tokens:
+            """A tiny stand-in for a torch tensor: one row of token numbers."""
+
+            def __init__(self, row): self.row = row
+            shape = property(lambda self: (1, len(self.row)))
+            def __getitem__(self, key): return Tokens(self.row[key[1]]) if isinstance(key[1], slice) else self.row[key[1]]
+
+        settings = types.SimpleNamespace(eos_token_id=9, to_dict=lambda: {"max_new_tokens": 2048})
+        model = mock.MagicMock(device="cuda:0", dtype="bf16", generation_config=settings)
+        processor = mock.MagicMock()
+        processor.batch_decode.return_value = ["an answer"]
+
+        class Inputs(dict):
+            input_ids = Tokens([1, 2])
+            to = mock.Mock(side_effect=lambda *args, **kwargs: Inputs(input_ids=Inputs.input_ids))
+
+        processor.apply_chat_template.return_value = Inputs()
+        loaders = {name: types.SimpleNamespace(from_pretrained=mock.Mock(return_value=value))
+                   for name, value in (("AutoProcessor", processor), ("MusicFlamingoForConditionalGeneration", model))}
+        torch = types.SimpleNamespace(__version__="t", version=types.SimpleNamespace(cuda=""),
+                                      cuda=types.SimpleNamespace(is_available=lambda: False))
+        entry = load_model(MODEL)
+        with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
+            answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
+            for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
+                model.generate.return_value = Tokens([1, 2, 7, 8, end])
+                self.assertEqual(answer([]), {"text": "an answer", "output_tokens": 3, "finish_reason": reason})
+        for loader in loaders.values():
+            self.assertEqual(loader.from_pretrained.call_args.args, ("nvidia/music-flamingo-2601-hf",))
+            self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)
+        self.assertEqual(list(model.generate.call_args.kwargs), ["input_ids"])  # the inputs and nothing else
+        Inputs.to.assert_called_with("cuda:0", dtype="bf16")
+        self.assertEqual(environment["generation_config"], {"max_new_tokens": 2048})
+
+
+if __name__ == "__main__":
+    unittest.main()
