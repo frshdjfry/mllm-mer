@@ -4,6 +4,43 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-19 — One retry when a request gets no usable answer
+
+**Status:** decided, not in the code yet (output refactor, D24). Until then, a refused
+request is not sent again.
+
+**Decision.** A request that was refused, or whose answer is empty or unreadable, may be sent
+once more, unchanged: same audio, prompt and settings. This holds for every model. Both
+attempts are kept. The second is used only if the first gave no usable answer, and results
+say which attempt they come from. Failure rates are reported from the first attempt.
+
+**Why.**
+- It is the rule lalm-mer-bench already used for its preliminary runs. The refactor plan of
+  2026-12-16 said never to ask again, which contradicted it.
+- A retry can help: Qwen answered 2 of 3 requests whose first answer its content inspection
+  had stopped, but 0 of 4 where it refused the song itself (November 2026; small numbers).
+- The limit of one, and never retrying because of the ratings, keep this from becoming
+  re-running until the results look better.
+
+## 2026-12-19 — What happens when a run goes wrong
+
+**Status:** in the code, after an independent review of pull request 7.
+
+- **Refused songs.** Only a refusal by Qwen's content inspection is logged and passed over.
+  `resume-run` does not send it again (see the retry rule above). Any other error stops the
+  run, because an account or settings problem would be the same for every song. The run can
+  be resumed, and the request it stopped at then goes last.
+- **An answer that breaks off** (no reason given for stopping) is a failed call and is
+  asked for again, like a lost connection. This can be charged twice.
+- **A request counts as answered** only if it has answer text. Reasoning alone, an empty
+  answer or a blocked one does not count. `run_info.json` names the requests without an
+  answer and any that were answered twice.
+- **Gemini jobs that expired, were cancelled or only partly succeeded** are collected with
+  the answers they have, and their status is recorded.
+- **Audio is checked again when it is used:** each file just before it is sent to Qwen or
+  given to Music Flamingo. For Gemini it is only checked before sending, because Google
+  reads the bucket later: do not change files there while a job is running.
+
 ## 2026-12-19 — A clip longer than the model accepts stops the whole run (R3)
 
 **Status:** in the code (refactor item C16).

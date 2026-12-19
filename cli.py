@@ -10,6 +10,8 @@ from experiment import build_experiment, describe_experiment
 from local_backend import LocalGpuClient, load_machine_config
 from model_config import load_model
 from run_experiment import (
+    DEFAULT_ARTIFACTS_ROOT,
+    DEFAULT_REGISTRY_PATH,
     RunStopped,
     describe_result,
     describe_resume,
@@ -20,9 +22,6 @@ from run_experiment import (
     send_run,
 )
 from vertex_batch import VertexBatchClient
-
-DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
-DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 
 
 def build_parser() -> argparse.ArgumentParser:

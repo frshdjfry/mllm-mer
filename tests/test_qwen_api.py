@@ -115,6 +115,24 @@ class ContentInspectionMidStreamTest(unittest.TestCase):
         self.assertTrue(qwen_api.is_rejection(APIError("Output data may contain inappropriate content.")))
         self.assertFalse(qwen_api.is_rejection(APIError("Connection reset")))
 
+    def test_a_reason_the_error_message_leaves_out_is_still_found_and_logged(self):
+        """In the runs of 2026-11-25 the message of a refusal was only "Error code: 400"; the reason is then in the body."""
+        class BadRequestError(Exception):
+            status_code = 400
+
+            def __init__(self, body):
+                super().__init__("Error code: 400")
+                self.body = body
+
+        refusal = BadRequestError('data: {"error":{"code":"data_inspection_failed","message":"..."}}')
+        self.assertTrue(qwen_api.is_rejection(refusal))
+        self.assertFalse(qwen_api.is_rejection(BadRequestError('data: {"error":{"code":"Arrearage"}}')))
+        self.assertFalse(qwen_api.is_rejection(BadRequestError("")))
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "rejected.jsonl"
+            qwen_api.log_rejection(log, "a", refusal)
+            self.assertIn("data_inspection_failed", json.loads(log.read_text())["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

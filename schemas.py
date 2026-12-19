@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 
@@ -76,3 +78,10 @@ class BatchJobSubmission:
     submitted_at: str
     input_jsonl_uri: str
     output_uri_prefix: str
+
+
+def write_whole(path: Path, text: str) -> None:
+    """Write beside the file and swap it in when complete, so a stop or a full disk never leaves half a file."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)

@@ -30,9 +30,15 @@ def load_prompt_spec(path: str | Path) -> PromptSpec:
         raise ValueError(f"Unsupported prompt kind: {kind}")
     if kind == "simple" and variables:
         raise ValueError("Simple prompt specs must not define variables.")
+    if kind == "simple" and _VARIABLE_PATTERN.search(prompt_text):
+        raise ValueError(f"The prompt contains {_VARIABLE_PATTERN.search(prompt_text)[0]}, which is only filled in with kind: templated.")
     if kind == "templated":
         if not isinstance(variables, dict) or not variables:
             raise ValueError("Templated prompt specs must define variables.")
+        for name, values in variables.items():
+            # "joy" instead of [joy] would give one prompt per letter.
+            if not isinstance(values, list) or not values or not all(isinstance(value, str) for value in values):
+                raise ValueError(f"Prompt variable {name} must be a list of one or more texts, e.g. {name}: [joy, sadness]")
         validate_template_variables(prompt_text, variables)
 
     audio_position = data.get("audio_position", "before")

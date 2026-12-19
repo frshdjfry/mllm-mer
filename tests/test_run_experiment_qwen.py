@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -23,6 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 import cli  # noqa: E402
+import qwen_api  # noqa: E402
 import run_experiment  # noqa: E402
 from collect import run_collect_results, run_rebuild_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
@@ -37,7 +39,18 @@ PROMPT = "prompt_id: test_v1\nkind: simple\nprompt_text: |\n  Rate joy from 0 to
 REQUESTS = [f"{song}__test_v1__t{trial}" for song in ("a", "b") for trial in (1, 2)]
 
 
-class Rejected(Exception):
+class Refused(Exception):
+    """Qwen's content inspection refuses one song."""
+
+    status_code = 400
+
+    def __init__(self) -> None:
+        super().__init__("Error code: 400 - {'code': 'data_inspection_failed', 'message': 'Input data may contain inappropriate content.'}")
+
+
+class SettingsError(Exception):
+    """Also HTTP 400, but about the account or the settings, so every request would get it."""
+
     status_code = 400
 
 
@@ -248,17 +261,117 @@ class QwenRunTest(unittest.TestCase):
     # --- requests Qwen refuses -------------------------------------------------
 
     def test_one_refused_request_does_not_stop_the_run(self) -> None:
-        self.send(FakeQwen({2: Rejected("content")}))
+        self.send(FakeQwen({2: Refused()}))
         self.assertEqual(sorted(self.answers()), [request_id for request_id in REQUESTS if request_id != "a__test_v1__t2"])
-        self.assertEqual(self.info()["requests_answered"], 3)
+        self.assertEqual((self.info()["requests_answered"], self.info()["requests_without_answer"]), (3, ["a__test_v1__t2"]))
         self.assertIn("WARNING: 1 without an answer", run_experiment.describe_result(self.run_folder))
         self.assertEqual(json.loads((self.run_folder / "rejected_requests.jsonl").read_text())["custom_id"], "a__test_v1__t2")
 
-    def test_the_run_stops_when_everything_is_refused(self) -> None:
-        fake = FakeQwen({number: Rejected("settings") for number in range(1, 5)})
-        with self.assertRaisesRegex(RunStopped, "settings problem"):
+    def test_an_account_problem_stops_the_run_which_can_be_resumed(self) -> None:
+        fake = FakeQwen({number: SettingsError("overdue") for number in range(3, 5)})
+        with self.assertRaisesRegex(RunStopped, "(?s)overdue.*2 of 4 answers"):
             self.send(fake)
         self.assertEqual(len(fake.calls), 3)
+        self.assertFalse((self.run_folder / "rejected_requests.jsonl").exists())
+        self.resume(FakeQwen())
+        self.assert_complete()
+
+    def test_a_refused_request_is_not_sent_again_when_resuming(self) -> None:
+        with self.assertRaises(RunStopped):
+            self.send(FakeQwen({1: Refused(), 2: Refused(), 3: RuntimeError("connection dropped")}))
+        run = prepare_resume(EXPERIMENT, RUN, self.root)
+        self.assertRegex(run_experiment.describe_resume(run), r"(?s)Refused: +2.*To send: +2")
+        second = FakeQwen()
+        self.resume(second)
+        self.assertEqual(len(second.calls), 2)
+        self.assertEqual(set(self.answers()), {"b__test_v1__t1", "b__test_v1__t2"})
+
+    def test_a_request_that_stops_the_run_does_not_block_the_others(self) -> None:
+        self.stop_after(0)
+        with self.assertRaisesRegex(RunStopped, "3 of 4 answers"):
+            self.resume(FakeQwen({4: SettingsError("this file cannot be read")}))
+        self.assertEqual(self.info()["attempts"][1]["stopped_at_request"], REQUESTS[0])
+
+    def test_an_answer_that_breaks_off_is_asked_for_again(self) -> None:
+        class BrokenOff(FakeQwen):
+            def __call__(self, kwargs: dict) -> dict:
+                response = super().__call__(kwargs)
+                return qwen_api.collect_stream([]) if len(self.calls) == 2 else response
+
+        fake = BrokenOff()
+        with mock.patch.object(qwen_api.time, "sleep"):
+            self.send(fake)
+        self.assertEqual(len(fake.calls), 5)
+        self.assert_complete()
+
+    def test_an_empty_answer_does_not_count_as_answered(self) -> None:
+        class Silent(FakeQwen):
+            def __call__(self, kwargs: dict) -> dict:
+                return {**super().__call__(kwargs), "text": "", "finish_reason": "length"}
+
+        self.send(Silent())
+        self.assertEqual((self.info()["requests_answered"], len(self.info()["requests_without_answer"])), (0, 4))
+
+    # --- things that go wrong on this computer -----------------------------------
+
+    def test_the_key_is_never_saved(self) -> None:
+        with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": " sk-secret123\n", "QWEN_BASE_URL": "https://example.invalid"}):
+            self.assertEqual(qwen_api.api_settings()[0], "sk-secret123")
+            with self.assertRaises(RunStopped) as stopped:
+                self.send(FakeQwen({1: RuntimeError("Illegal header value b'Bearer sk-secret123'")}))
+        self.assertNotIn("sk-secret123", str(stopped.exception))
+        for path in self.run_folder.iterdir():
+            self.assertNotIn("sk-secret123", path.read_text(), path.name)
+        with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-one sk-two"}), self.assertRaisesRegex(ValueError, "a space") as refused:
+            qwen_api.api_settings()
+        self.assertNotIn("sk-one", str(refused.exception))
+
+    def test_a_full_disk_does_not_erase_finished_answers(self) -> None:
+        real = Path.write_text
+
+        def disk_full(path: Path, *args, **kwargs):
+            if path.name.strip(".").startswith("raw_output.jsonl"):
+                path.open("w").close()
+                raise OSError("No space left on device")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", disk_full), contextlib.suppress(OSError):
+            self.send(FakeQwen())
+        self.assertEqual(len(self.answers()), 4)
+
+    def test_audio_changed_during_the_run_is_not_sent(self) -> None:
+        class Swaps(FakeQwen):
+            def __call__(fake, kwargs: dict) -> dict:
+                if len(fake.calls) == 1:
+                    (self.audio / "b.wav").write_bytes((self.audio / "a.wav").read_bytes())
+                return super().__call__(kwargs)
+
+        fake = Swaps()
+        with self.assertRaisesRegex(RunStopped, "(?s)b.wav.*changed.*2 of 4 answers"):
+            self.send(fake)
+        self.assertEqual(len(fake.calls), 2)
+
+    def test_a_run_in_progress_is_in_the_job_list(self) -> None:
+        """So that it can still be found if the window is closed, which records nothing."""
+        seen = []
+
+        class Looks(FakeQwen):
+            def __call__(fake, kwargs: dict) -> dict:
+                seen.append(read_registry(self.registry)[0].status)
+                seen.append(run_collect_results(self.registry, self.root, None, "global"))
+                return super().__call__(kwargs)
+
+        self.send(Looks())
+        self.assertEqual(seen[:2], ["JOB_STATE_RUNNING", []])
+        self.assertNotIn("stopped", self.messages.getvalue())
+        self.assertIn("JOB_STATE_RUNNING", self.messages.getvalue())
+        self.assert_complete()
+
+    def test_collecting_records_that_a_closed_window_stopped_the_run(self) -> None:
+        self.stop_after(2)
+        (self.run_folder / "run_info.json").write_text(json.dumps({**self.info(), "status": "running"}))
+        self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])
+        self.assertEqual(self.info()["status"], "JOB_STATE_STOPPED")
 
     # --- the commands ----------------------------------------------------------
 
@@ -285,6 +398,10 @@ class QwenRunTest(unittest.TestCase):
         self.assertEqual(fake.calls, [])
         self.assertIn("Done.", self.run_cli(fake, "resume-run", "--run", folder.name, "--send"))
         self.assertEqual(len(fake.calls), 2)
+
+    def test_the_resume_command_includes_folders_that_are_not_the_usual_ones(self) -> None:
+        with self.assertRaisesRegex(RunStopped, rf"--artifacts-root {self.root.resolve()} --registry-path {self.registry.resolve()}"):
+            self.send(FakeQwen({1: RuntimeError("connection dropped")}))
 
     def test_a_missing_openai_package_is_explained(self) -> None:
         with mock.patch.object(cli.qwen_api, "api_settings", return_value=("key", "https://example.invalid")), \

@@ -164,6 +164,25 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertFalse((self.run_folder / "raw_output.jsonl").exists())
         self.assertEqual(self.info()["status"], "JOB_STATE_FAILED")
 
+    def test_audio_changed_while_the_job_waited_is_not_used(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        (self.audio / "b.wav").write_bytes((self.audio / "a.wav").read_bytes())
+        answer = mock.Mock(side_effect=fake_answer)
+        with self.assertRaisesRegex(ValueError, "b.wav.*changed"):
+            self.run_model(answer)
+        self.assertEqual(answer.call_count, 1)
+        self.assertFalse((self.run_folder / "raw_output.jsonl").exists())
+
+    def test_ctrl_c_is_not_recorded_as_failed_sending(self) -> None:
+        def interrupted(command, cwd, env):
+            with contextlib.suppress(KeyboardInterrupt):
+                self.run_model(mock.Mock(side_effect=[fake_answer([{"content": [{"path": "a.wav"}]}]), KeyboardInterrupt()]))
+            raise KeyboardInterrupt
+
+        with self.assertRaisesRegex(RunStopped, "(?s)interrupted.*1 of 2 answers.*start again"):
+            self.send(self.local_config, interrupted)
+        self.assertEqual(self.info()["status"], "interrupted")
+
     # --- checks before sending -------------------------------------------------
 
     def test_machine_config_is_checked(self) -> None:

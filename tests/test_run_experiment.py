@@ -27,7 +27,8 @@ import collect  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
-from run_experiment import prepare_run, send_run  # noqa: E402
+import run_experiment  # noqa: E402
+from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
 from vertex_batch import VertexBatchClient  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
@@ -192,6 +193,8 @@ class RunExperimentTest(unittest.TestCase):
             ({"audio_folder": str(self.audio)}, "must start with gs://"),
             ({"audio_folder": "gs://example-bucket/wrong"}, "missing from the bucket"),
             ({"batch_folder": "/tmp/x"}, "gs://"),
+            ({"audio_folder": "gs://example-bucket/example#v2"}, "# or \\?"),
+            ({"batch_folder": "gs://example-bucket/x?y"}, "# or \\?"),
         ):
             with self.subTest(changes), self.assertRaisesRegex(ValueError, message):
                 self.prepare(**changes)
@@ -270,6 +273,92 @@ class RunExperimentTest(unittest.TestCase):
         self.gemini.jobs["jobs/1"].state.name = "JOB_STATE_FAILED"
         self.assertIn("ended with JOB_STATE_FAILED", self.collect()[1])
         self.assertEqual(json.loads((folder / "run_info.json").read_text())["status"], "JOB_STATE_FAILED")
+
+    def test_a_job_that_ended_early_still_gives_its_answers(self) -> None:
+        for state in ("JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_EXPIRED", "JOB_STATE_CANCELLED"):
+            with self.subTest(state):
+                self.setUp()
+                folder = self.send()
+                text = self.answer(folder, count=1)
+                self.gemini.jobs["jobs/1"].state.name = state
+                collected, messages = self.collect()
+                self.assertEqual(collected, [EXPERIMENT])
+                self.assertRegex(messages, f"1 of 2 requests answered.*{state}")
+                self.assertEqual((folder / "raw_output.jsonl").read_text(), text)
+                info = json.loads((folder / "run_info.json").read_text())
+                self.assertEqual((info["status"], info["requests_without_answer"]), (state, ["b__test_v1__t1"]))
+
+    def test_an_expired_job_without_answers_is_reported(self) -> None:
+        self.send()
+        self.gemini.jobs["jobs/1"].state.name = "JOB_STATE_EXPIRED"
+        self.assertIn("ended with JOB_STATE_EXPIRED", self.collect()[1])
+        self.assertEqual(self.collect(), ([], ""))  # said once
+
+    def test_collect_says_what_is_not_finished(self) -> None:
+        self.send()
+        self.assertIn(f"Not finished yet: {EXPERIMENT} (JOB_STATE_PENDING)", self.collect()[1])
+
+    def test_only_real_answers_are_counted(self) -> None:
+        text = {"content": {"parts": [{"text": "{}"}]}}
+        only_thoughts = {"content": {"parts": [{"text": "Let me listen", "thought": True}]}}
+        a, b = "a__test_v1__t1", "b__test_v1__t1"
+        folder = self.send()
+        for lines, answered, missing in (
+            ([(a, text), (b, text)], 2, []),
+            ([(a, text), (b, {"finishReason": "SAFETY"})], 1, [b]),
+            ([(a, only_thoughts), (b, text)], 1, [a]),
+            ([(a, text), (a, text)], 1, [b]),
+        ):
+            output = "".join(json.dumps({"custom_id": name, "response": {"candidates": [candidate]}}) + "\n" for name, candidate in lines)
+            summary = run_experiment.save_run_output(folder, output, "JOB_STATE_SUCCEEDED")
+            info = json.loads((folder / "run_info.json").read_text())
+            with self.subTest(summary):
+                self.assertEqual((info["requests_answered"], info["requests_without_answer"]), (answered, missing))
+        self.assertIn(f"answered more than once: {a}", summary)
+
+    def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
+        folder = self.send()
+        self.answer(folder)
+        name = f"{self.gemini.jobs['jobs/1'].dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"
+        self.storage.files[name] = self.storage.files[name].replace(b"joy", "joy\u2028\u0085".encode())
+        self.assertIn("2 of 2 requests answered", self.collect()[1])
+
+    def test_one_problem_job_does_not_stop_the_others(self) -> None:
+        first = self.send()
+        self.answer(first)
+        self.folder.rename(self.folder.with_name("renamed"))
+        self.folder = build_experiment("example", self.tmp / "prompt.yaml", self.root, audio_list=self.tmp / "songs.csv",
+                                       audio_folder=self.audio, now=NOW.replace(minute=5))
+        second = send_run(self.prepare(experiment_id=self.folder.name), self.client, self.registry, now=NOW.replace(minute=5))
+        self.gemini.jobs["jobs/2"].state.name = "JOB_STATE_SUCCEEDED"
+        self.storage.files[f"{self.gemini.jobs['jobs/2'].dest.gcs_uri.removeprefix('gs://example-bucket/')}/p.jsonl"] = b'{"custom_id": "x"}\n'
+        collected, messages = self.collect()
+        self.assertEqual(collected, [self.folder.name])
+        self.assertTrue((second / "raw_output.jsonl").is_file())
+        self.assertRegex(messages, f"Could not collect {EXPERIMENT}.*renamed or moved")
+        self.assertFalse((self.root / EXPERIMENT).exists())  # no stray folder
+
+    # --- the job list ------------------------------------------------------------
+
+    def test_a_job_list_that_cannot_be_used_stops_before_sending(self) -> None:
+        self.registry.parent.mkdir(parents=True)
+        for content in ("something,else\n1,2\n", "experiment_id\nx\n"):
+            self.registry.write_text(content)
+            with self.subTest(content), self.assertRaisesRegex(ValueError, "job list"):
+                self.send()
+            self.assertEqual(self.gemini.jobs, {})
+            self.assertFalse((self.folder / "runs").exists())
+
+    def test_a_job_list_saved_by_excel_still_works(self) -> None:
+        self.send()
+        self.registry.write_bytes(b"\xef\xbb\xbf" + self.registry.read_bytes())
+        send_run(self.prepare(), self.client, self.registry, now=NOW.replace(minute=5))
+        self.assertEqual([record.job_id for record in read_registry(self.registry)], ["jobs/1", "jobs/2"])
+
+    def test_a_sent_job_that_cannot_be_listed_is_not_called_unsent(self) -> None:
+        with mock.patch.object(run_experiment, "append_registry_record", side_effect=OSError("disk full")), \
+                self.assertRaisesRegex(RunStopped, "(?s)WAS sent.*jobs/1.*Do not send it again"):
+            self.send()
 
     # --- the command -----------------------------------------------------------
 

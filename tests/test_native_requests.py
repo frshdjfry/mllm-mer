@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -100,7 +101,8 @@ class FormatterTest(unittest.TestCase):
         model = load_model("qwen3.8-omni-flash")
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / self.line["audio"]["path"]).write_bytes(b"sound")
-            recorded, sent = (format_request(self.line, model, tmp, include_audio=flag) for flag in (False, True))
+            line = {**self.line, "audio": {**self.line["audio"], "sha256": hashlib.sha256(b"sound").hexdigest()}}
+            recorded, sent = (format_request(line, model, tmp, include_audio=flag) for flag in (False, True))
         audio = sent["chat_kwargs"]["messages"][0]["content"][0]["input_audio"]
         self.assertEqual(audio["data"], "data:;base64," + base64.b64encode(b"sound").decode())
         # The record differs from what was sent in the audio bytes only.

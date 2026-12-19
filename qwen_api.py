@@ -17,6 +17,7 @@ rejected_requests.jsonl and the run goes on.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
@@ -25,16 +26,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from schemas import utc_now_iso
+from schemas import utc_now_iso, write_whole
 
 REPO_DIR = Path(__file__).resolve().parent
 ENV_FILE = REPO_DIR / ".env"
 OUTPUT_FILENAME = "raw_output.jsonl"
 REJECTED_FILENAME = "rejected_requests.jsonl"
-# HTTP statuses that reject one request (its content) rather than the whole run.
-REJECTED_STATUSES = {400, 422}
-# Stop if this many requests in a row are rejected before any is answered: likely a settings error.
-MAX_REJECTED_BEFORE_ANY_ANSWER = 3
 STOPPED = "JOB_STATE_STOPPED"  # stopped part-way; resumable
 # Retries for rate limits and server errors (Qwen3.5-Omni-Plus allows 60 requests per minute).
 MAX_ATTEMPTS = 5
@@ -65,6 +62,7 @@ def api_settings() -> tuple[str, str]:
     file_values = load_env_file()
     key = os.environ.get("DASHSCOPE_API_KEY") or file_values.get("DASHSCOPE_API_KEY", "")
     base_url = os.environ.get("QWEN_BASE_URL") or file_values.get("QWEN_BASE_URL", "")
+    key, base_url = key.strip(), base_url.strip()
     if not key:
         raise ValueError(f"DASHSCOPE_API_KEY is not set. Put it in {ENV_FILE} (gitignored), not in code.")
     if not base_url:
@@ -72,7 +70,17 @@ def api_settings() -> tuple[str, str]:
             f"QWEN_BASE_URL is not set. Put it in {ENV_FILE}, e.g. "
             "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
         )
+    if key.split() != [key]:  # the message must not show the key
+        raise ValueError("DASHSCOPE_API_KEY contains a space or a line break. Set it again.")
     return key, base_url
+
+
+def hide_key(text: str) -> str:
+    """Error messages can quote the key; take it out before they are shown or saved."""
+    for value in (os.environ.get("DASHSCOPE_API_KEY", ""), load_env_file().get("DASHSCOPE_API_KEY", "")):
+        if value.strip():
+            text = text.replace(value.strip(), "<key hidden>")
+    return text
 
 
 def sent_settings(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -119,6 +127,10 @@ def build_openai_call(api_key: str, base_url: str) -> CallFn:
     return call
 
 
+class IncompleteAnswer(Exception):
+    """The answer broke off: the stream ended without saying why the model stopped."""
+
+
 def collect_stream(chunks) -> dict[str, Any]:
     """Join a streamed answer into one record: text, reasoning (if any), model, usage, finish reason."""
     text: list[str] = []
@@ -138,6 +150,8 @@ def collect_stream(chunks) -> dict[str, Any]:
                 reasoning.append(delta.reasoning_content)
             if choice.finish_reason:
                 result["finish_reason"] = choice.finish_reason
+    if not result["finish_reason"]:
+        raise IncompleteAnswer("The answer broke off before the model finished.")
     result["text"] = "".join(text)
     result["reasoning"] = "".join(reasoning)
     return result
@@ -147,28 +161,33 @@ def is_retryable(error: BaseException) -> bool:
     status = getattr(error, "status_code", None)
     if status is not None:
         return status == 429 or status >= 500
-    return type(error).__name__ in {"APIConnectionError", "APITimeoutError"}
+    return type(error).__name__ in {"APIConnectionError", "APITimeoutError", "IncompleteAnswer"}
 
 
-# Alibaba's content inspection can also stop an answer mid-stream; the SDK then raises a
-# plain APIError with no status code. That is a per-song refusal, like HTTP 400.
-CONTENT_INSPECTION_MESSAGE = "inappropriate content"
+# Alibaba's content inspection refuses one song, with HTTP 400 or in the middle of an answer (then the
+# SDK raises a plain APIError without a status code). HTTP 400 alone is not enough: account and settings
+# problems give it too, and those would be the same for every song.
+CONTENT_INSPECTION_MARKS = ("inappropriate content", "data_inspection_failed", "datainspectionfailed")
+
+
+def describe_error(error: BaseException) -> str:
+    """The message, with the reply's body if the message leaves it out (it can be just "Error code: 400")."""
+    message, body = str(error), str(getattr(error, "body", None) or "")
+    return message if not body or body in message else f"{message} - {body}"
 
 
 def is_rejection(error: BaseException) -> bool:
-    if getattr(error, "status_code", None) in REJECTED_STATUSES:
-        return True
-    return CONTENT_INSPECTION_MESSAGE in str(error).lower()
+    return any(mark in describe_error(error).lower() for mark in CONTENT_INSPECTION_MARKS)
 
 
-def call_with_retries(call: CallFn, kwargs: dict[str, Any], sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+def call_with_retries(call: CallFn, kwargs: dict[str, Any], sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return call(kwargs)
         except Exception as error:  # noqa: BLE001 - re-raised unless retryable
             if attempt == MAX_ATTEMPTS or not is_retryable(error):
                 raise
-            sleep(min(60.0, 2.0 ** attempt))
+            (sleep or time.sleep)(min(60.0, 2.0 ** attempt))
     raise AssertionError("unreachable")
 
 
@@ -182,12 +201,13 @@ def answer_requests(
     rejected_path: Path,
     call: CallFn,
     info: dict[str, Any],
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] | None = None,
 ) -> None:
     """Send the requests one at a time, adding each answer to partial_path as it arrives.
 
     kwargs_for gives the arguments of one request. info is the record of this attempt:
     it must have code_version, and is kept up to date, so it is right even if this stops.
+    Only a refusal by content inspection is logged and passed over; any other error stops the run.
     """
     commit = commit_label(info["code_version"])
     served: set[str] = set()
@@ -196,6 +216,7 @@ def answer_requests(
     info["answered_this_attempt"] = info["rejected_this_attempt"] = 0
     with partial_path.open("a", encoding="utf-8") as handle:
         for custom_id in request_ids:
+            info["stopped_at_request"] = custom_id  # removed below if nothing stops the run
             kwargs = kwargs_for(custom_id)
             try:
                 response = call_with_retries(call, kwargs, sleep=sleep)
@@ -205,11 +226,6 @@ def answer_requests(
                 rejected += 1
                 info["rejected_this_attempt"] = rejected
                 log_rejection(rejected_path, custom_id, error)
-                if answered == 0 and rejected >= MAX_REJECTED_BEFORE_ANY_ANSWER:
-                    raise RuntimeError(
-                        f"The first {rejected} requests were all rejected; this looks like a settings problem, "
-                        f"not one bad song. See {rejected_path}."
-                    ) from error
                 continue
             response["sent"] = sent_settings(kwargs)
             response["code_commit"] = commit
@@ -223,13 +239,14 @@ def answer_requests(
                     usage_totals[key] = usage_totals.get(key, 0) + value
             info["models_served"] = sorted(served)
             info["usage_totals_this_run"] = usage_totals
+    info.pop("stopped_at_request", None)
 
 
 def answered_ids(partial_path: Path) -> tuple[set[str], bool]:
     """custom_ids already answered in OUT.partial. A last line cut off mid-write is removed (and reported)."""
     if not partial_path.is_file():
         return set(), False
-    lines = [line for line in partial_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines = [line for line in partial_path.read_text(encoding="utf-8").split("\n") if line.strip()]
     ids: set[str] = set()
     for index, line in enumerate(lines):
         try:
@@ -238,16 +255,35 @@ def answered_ids(partial_path: Path) -> tuple[set[str], bool]:
             if index != len(lines) - 1:
                 raise ValueError(f"{partial_path} line {index + 1} is not valid JSON; it was not the last line, "
                                  "so it was not cut off by a stop. Check the file.") from None
-            partial_path.write_text("".join(kept + "\n" for kept in lines[:-1]), encoding="utf-8")
+            write_whole(partial_path, "".join(kept + "\n" for kept in lines[:-1]))
             return ids, True
     return ids, False
+
+
+def refused_ids(rejected_path: Path) -> set[str]:
+    """Requests refused earlier in this run. They are not sent again (docs/decisions.md, 2026-12-19)."""
+    if not rejected_path.is_file():
+        return set()
+    return {json.loads(line)["custom_id"] for line in rejected_path.read_text(encoding="utf-8").split("\n") if line.strip()}
 
 
 def log_rejection(path: Path, custom_id: str, error: BaseException) -> None:
     with path.open("a", encoding="utf-8") as handle:
         record = {"custom_id": custom_id, "status_code": getattr(error, "status_code", None),
-                  "error": str(error), "at": utc_now_iso()}
+                  "error": hide_key(describe_error(error)), "at": utc_now_iso()}
         handle.write(json.dumps(record) + "\n")
+
+
+def in_use(folder: Path) -> bool:
+    """Is a command sending this run right now? It then holds a lock (run_experiment.only_one_at_a_time)."""
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(handle)
 
 
 # --- for collect-results: same interface as VertexBatchClient ----------------------
@@ -260,7 +296,9 @@ class QwenApiClient:
         output_dir = Path(job_id.partition(":")[2])
         if (output_dir / OUTPUT_FILENAME).is_file():
             return "JOB_STATE_SUCCEEDED"
-        # Runs are synchronous, so no output means it stopped. Not "finished": the
+        if in_use(output_dir):
+            return "JOB_STATE_RUNNING"
+        # Nobody is sending it, so it stopped. Not "finished": the
         # job stays pending in the registry until it is resumed and collected.
         return STOPPED
 

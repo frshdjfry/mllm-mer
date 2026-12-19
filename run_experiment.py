@@ -21,15 +21,19 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import fcntl
 import hashlib
 import importlib.metadata
+import io
 import json
 import os
 import platform
+import shlex
 import subprocess
 import sys
 import traceback
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,9 +46,12 @@ from local_backend import LocalGpuClient
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
-from registry import append_registry_record, mark_job_collected, read_registry, update_job_status
-from schemas import BatchJobRecord, utc_now_iso
+from registry import append_registry_record, check_registry, mark_job_collected, read_registry, update_job_status
+from schemas import BatchJobRecord, utc_now_iso, write_whole
 from vertex_batch import parse_gcs_uri
+
+DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
+DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 
 RUN_INFO = "run_info.json"
 NATIVE_REQUESTS = "native_requests.jsonl"
@@ -55,6 +62,7 @@ BATCH_FOLDER = "gemini-batch-runs"
 PARTIAL_OUTPUT = "raw_output.jsonl.partial"
 REJECTED = qwen_api.REJECTED_FILENAME
 SUCCEEDED = "JOB_STATE_SUCCEEDED"
+RUNNING = "JOB_STATE_RUNNING"
 STOPPED = qwen_api.STOPPED
 
 
@@ -246,6 +254,7 @@ def send_run(
     folder = run.experiment_folder / "runs" / run_id
     if folder.exists():
         raise ValueError(f"{folder} already exists. Runs are never overwritten; try again in a minute.")
+    check_registry(registry_path)
     folder.mkdir(parents=True)
     native_path = folder / NATIVE_REQUESTS
     save_request_lines(run.native_requests, native_path)
@@ -298,7 +307,7 @@ def send_run(
         "input_uri": job.input_jsonl_uri, "output_uri": job.output_uri_prefix,
     })
     save_json(info, folder / RUN_INFO)
-    append_registry_record(registry_path, registry_record(experiment, run.model, info))
+    list_sent_job(registry_path, registry_record(experiment, run.model, info))
     return folder
 
 
@@ -320,6 +329,19 @@ def registry_record(experiment: dict[str, Any], model: ModelConfig, info: dict[s
     )
 
 
+def list_sent_job(registry_path: Path, record: BatchJobRecord) -> None:
+    """Add a job that was already sent to the job list. If that fails, it must not look unsent."""
+    try:
+        append_registry_record(registry_path, record)
+    except Exception as error:
+        row = io.StringIO()
+        csv.writer(row, lineterminator="").writerow(record.__dict__.values())
+        raise RunStopped(
+            f"The job WAS sent (job ID {record.job_id}), but could not be added to the job list {registry_path}: {error}\n"
+            f"Do not send it again. Add this line at the end of the list, so that collect-results finds it:\n{row.getvalue()}"
+        ) from error
+
+
 class RunStopped(Exception):
     """A run stopped part-way. The message says what is saved and what to do next."""
 
@@ -339,6 +361,13 @@ def start_on_gpu(
             input_jsonl_uri=str((folder / NATIVE_REQUESTS).resolve()), output_uri_prefix=str(folder.resolve()),
         )
     except BaseException as error:
+        if isinstance(error, KeyboardInterrupt) and client.launcher == "local":  # it was already answering
+            info["status"] = "interrupted"
+            save_json(info, folder / RUN_INFO)
+            raise RunStopped(
+                f"The run was interrupted (Ctrl-C). {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers are in "
+                f"{folder / PARTIAL_OUTPUT}.\nA Music Flamingo run cannot be continued; start again with run-experiment."
+            ) from error
         info.update(status="sending failed", error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
         if isinstance(error, subprocess.CalledProcessError):  # sbatch explains itself on stderr
@@ -349,7 +378,7 @@ def start_on_gpu(
         "input_uri": job.input_jsonl_uri, "output_uri": job.output_uri_prefix,
     })
     save_json(info, folder / RUN_INFO)
-    append_registry_record(registry_path, registry_record(experiment, model, info))
+    list_sent_job(registry_path, registry_record(experiment, model, info))
     if client.launcher == "slurm":
         return
     # It ran here and has ended, so there is nothing for collect-results to wait for.
@@ -368,7 +397,7 @@ def ask_qwen(
     folder: Path, lines: list[dict[str, Any]], model: ModelConfig, audio_folder: str, call: qwen_api.CallFn,
     registry_path: Path, experiment: dict[str, Any],
 ) -> None:
-    """Send every request of a run that has no answer yet. For a new run, that is all of them.
+    """Send every request of a run that has no answer yet and was not refused. For a new run, that is all of them.
 
     Each answer is saved as it arrives. If anything stops the run, including Ctrl-C, that
     is recorded in run_info.json and the registry, and RunStopped is raised.
@@ -378,7 +407,11 @@ def ask_qwen(
             raise ValueError(f"{folder} is finished; there is nothing left to send.")
         info = read_json(folder / RUN_INFO)
         answered, cut_off = qwen_api.answered_ids(folder / PARTIAL_OUTPUT)
-        waiting = {line["request_id"]: line for line in lines if line["request_id"] not in answered}
+        done = answered | qwen_api.refused_ids(folder / REJECTED)
+        # A request that stopped an earlier attempt goes last, so it cannot keep the others from being answered.
+        stopped_at = {attempt.get("stopped_at_request") for attempt in info.get("attempts", [])}
+        waiting = {line["request_id"]: line for line in sorted(lines, key=lambda line: line["request_id"] in stopped_at)
+                   if line["request_id"] not in done}
         attempt: dict[str, Any] = {
             "started_at": utc_now_iso(), "host": platform.node(), "python": sys.version.split()[0],
             "code_version": code_version(), "openai_sdk": openai_version(), "base_url": qwen_base_url(),
@@ -393,6 +426,12 @@ def ask_qwen(
         info.setdefault("attempts", []).append(attempt)
         info["status"] = "running"
         save_json(info, folder / RUN_INFO)
+        # Listed before the first request, so the run can be found even if the window is closed.
+        job_id = info["job"]["job_id"]
+        if any(record.job_id == job_id for record in read_registry(registry_path)):
+            update_job_status(registry_path, job_id, RUNNING)
+        else:
+            append_registry_record(registry_path, registry_record(experiment, model, {**info, "status": RUNNING}))
 
         numbers = {request_id: number for number, request_id in enumerate(waiting, start=1)}
 
@@ -406,20 +445,19 @@ def ask_qwen(
             attempt["finished_at"] = utc_now_iso()
             info["status"] = SUCCEEDED
         except BaseException as error:  # Ctrl-C included: the answers so far were paid for and must stay findable
-            attempt.update(stopped_at=utc_now_iso(), error=traceback.format_exc())
+            attempt.update(stopped_at=utc_now_iso(), error=qwen_api.hide_key(f"{traceback.format_exc()}{qwen_api.describe_error(error)}"))
             info["status"] = STOPPED
-            reason = "interrupted (Ctrl-C)" if isinstance(error, KeyboardInterrupt) else str(error)
+            reason = "interrupted (Ctrl-C)" if isinstance(error, KeyboardInterrupt) else qwen_api.hide_key(qwen_api.describe_error(error))
             raise RunStopped(
                 f"The run stopped: {reason}\n{count_answers(folder / PARTIAL_OUTPUT)} of {len(lines)} answers are "
-                f"saved in {folder}. Continue with:\n  {resume_command(folder)}"
+                f"saved in {folder}. Continue with:\n  {resume_command(folder, registry_path)}"
             ) from error
         finally:
             save_json(info, folder / RUN_INFO)
-            job_id = info["job"]["job_id"]
-            if any(record.job_id == job_id for record in read_registry(registry_path)):
+            try:
                 update_job_status(registry_path, job_id, info["status"])
-            else:
-                append_registry_record(registry_path, registry_record(experiment, model, info))
+            except (OSError, ValueError) as error:  # must not hide how the run itself ended
+                print(f"Warning: the job list could not be updated: {error}", file=sys.stderr)
         save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
         mark_job_collected(registry_path, job_id, SUCCEEDED)  # nothing left to fetch
 
@@ -462,6 +500,7 @@ class PreparedResume:
     audio_folder: str
     lines: list[dict[str, Any]]
     answered: int
+    refused: int
 
 
 def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path) -> PreparedResume:
@@ -492,7 +531,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     if checksums:
         check_local_copy(checksums, audio_folder, model)
     return PreparedResume(folder=folder, experiment=experiment, model=model, audio_folder=audio_folder, lines=lines,
-                          answered=count_answers(folder / PARTIAL_OUTPUT))
+                          answered=count_answers(folder / PARTIAL_OUTPUT), refused=len(qwen_api.refused_ids(folder / REJECTED)))
 
 
 def count_answers(partial_path: Path) -> int:
@@ -500,7 +539,7 @@ def count_answers(partial_path: Path) -> int:
     if not partial_path.is_file():
         return 0
     count = 0
-    for line in partial_path.read_text(encoding="utf-8").splitlines():
+    for line in partial_path.read_text(encoding="utf-8").split("\n"):
         with contextlib.suppress(json.JSONDecodeError):
             json.loads(line)
             count += 1
@@ -512,17 +551,24 @@ def describe_resume(run: PreparedResume) -> str:
         f"Run:        {run.folder}",
         f"Model:      {run.model.key}, with the settings the run started with",
         f"Answered:   {run.answered} of {len(run.lines)}; these are kept and not sent again",
-        f"To send:    {len(run.lines) - run.answered}",
+        f"Refused:    {run.refused} by Qwen's content inspection; these are not sent again",
+        f"To send:    {len(run.lines) - run.answered - run.refused}",
     ])
 
 
 def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) -> Path:
+    check_registry(registry_path)
     ask_qwen(run.folder, run.lines, run.model, run.audio_folder, call, registry_path, run.experiment)
     return run.folder
 
 
-def resume_command(folder: Path) -> str:
-    return f"python cli.py resume-run --experiment {folder.parent.parent.name} --run {folder.name} --send"
+def resume_command(folder: Path, registry_path: Path) -> str:
+    command = ["python", "cli.py", "resume-run", "--experiment", folder.parent.parent.name, "--run", folder.name, "--send"]
+    for option, path, usual in (("--artifacts-root", folder.parents[2], DEFAULT_ARTIFACTS_ROOT),
+                                ("--registry-path", registry_path, DEFAULT_REGISTRY_PATH)):
+        if path.resolve() != usual.resolve():
+            command += [option, str(path.resolve())]
+    return shlex.join(command)
 
 
 # --- collecting ----------------------------------------------------------------
@@ -538,19 +584,42 @@ def find_run_folder(experiment_folder: Path, job_id: str) -> Path | None:
 
 def describe_result(folder: Path) -> str:
     info = read_json(folder / RUN_INFO)
-    missing = info["requests"] - info["requests_answered"]
+    missing, repeated = info["requests_without_answer"], info["requests_answered_twice"]
     return (f"{folder / RAW_OUTPUT}: {info['requests_answered']} of {info['requests']} requests answered"
-            + (f". WARNING: {missing} without an answer" if missing else ""))
+            + (f". WARNING: {len(missing)} without an answer: {', '.join(missing[:5])}{', ...' if len(missing) > 5 else ''}"
+               if missing else "")
+            + (f". WARNING: answered more than once: {', '.join(repeated[:5])}" if repeated else "")
+            + (f". The job ended with {info['status']}" if info["status"] != SUCCEEDED else ""))
+
+
+def has_text(response: dict[str, Any]) -> bool:
+    """Did the model write an answer? Its reasoning alone is not one, nor is an empty or blocked answer."""
+    return any(
+        part.get("text", "").strip() and not part.get("thought")
+        for candidate in response.get("candidates") or []
+        for part in (candidate.get("content") or {}).get("parts") or []
+    )
 
 
 def save_run_output(folder: Path, output_text: str, status: str) -> str:
-    """Save the raw answers in the run folder. Returns a one-line summary."""
-    (folder / RAW_OUTPUT).write_text(output_text, encoding="utf-8")
-    responses = [json.loads(line).get("response") or {} for line in output_text.splitlines() if line.strip()]
-    answered = sum(1 for response in responses if response.get("candidates"))
+    """Save the raw answers in the run folder, and count them. Returns a one-line summary."""
+    raw_output = folder / RAW_OUTPUT
+    # Qwen's and Music Flamingo's answers are already there, and may be the only copy: leave those alone.
+    if not raw_output.is_file() or raw_output.read_text(encoding="utf-8") != output_text:
+        write_whole(raw_output, output_text)
+    # Only "\n" ends a line: splitlines() would also split at rare characters inside an answer.
+    answers = [json.loads(line) for line in output_text.split("\n") if line.strip()]
+    responses = [answer.get("response") or {} for answer in answers]
+    times_answered = Counter(
+        answer.get("custom_id") for answer, response in zip(answers, responses, strict=True) if has_text(response))
+    with (folder / NATIVE_REQUESTS).open(encoding="utf-8") as handle:
+        request_ids = [json.loads(line)["custom_id"] for line in handle]
+    missing = [request_id for request_id in request_ids if not times_answered[request_id]]
     info = read_json(folder / RUN_INFO)
     info.update(
-        status=status, collected_at=utc_now_iso(), requests_answered=answered,
+        status=status, collected_at=utc_now_iso(), requests_answered=len(request_ids) - len(missing),
+        requests_without_answer=missing,
+        requests_answered_twice=[request_id for request_id in request_ids if times_answered[request_id] > 1],
         models_served=sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
     )
     save_json(info, folder / RUN_INFO)
@@ -566,7 +635,5 @@ def read_json(path: Path) -> dict[str, Any]:
 
 
 def save_json(content: dict[str, Any], path: Path) -> None:
-    # Swapped in when complete: a Slurm job may start, and read this, while we are still writing.
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    # Whole: a Slurm job may start, and read this, while we are still writing.
+    write_whole(path, json.dumps(content, indent=2, ensure_ascii=False) + "\n")

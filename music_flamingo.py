@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from provenance import code_version
+from provenance import code_version, sha256_file
 from schemas import utc_now_iso
 
 FAILURE_FILENAME = "run_failed.txt"
@@ -63,6 +63,8 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
     try:
         model = json.loads((folder / RUN_INFO_FILENAME).read_text(encoding="utf-8"))["model"]
         requests = read_requests(folder / "native_requests.jsonl")
+        shared = read_requests(folder.resolve().parent.parent / "requests.jsonl")  # the experiment's; has the checksums
+        checksums = {line["request_id"]: line["audio"]["sha256"] for line in shared if line["audio"]}
         if answer is None:
             answer, environment = load_model(model["model_name"], model["revision"])
             info.update(environment)
@@ -71,6 +73,7 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
                 print(f"Request {number} of {len(requests)}: {request['custom_id']}", flush=True)
                 if request["temperature"] is not None:
                     raise ValueError("A temperature was given, but run-experiment leaves every setting to the model.")
+                check_audio(request, checksums[request["custom_id"]])
                 result = answer(request["conversation"])
                 line = {"custom_id": request["custom_id"], "response": {
                     "candidates": [{"content": {"parts": [{"text": result["text"]}]}, "finishReason": result["finish_reason"]}],
@@ -88,6 +91,13 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
         raise
     finally:
         (folder / MACHINE_INFO_FILENAME).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+
+
+def check_audio(request: dict[str, Any], sha256: str) -> None:
+    """Stop if a file is not the one run-experiment checked: it may have been replaced while the job waited its turn."""
+    for part in request["conversation"][0]["content"]:
+        if part["type"] == "audio" and sha256_file(Path(part["path"])) != sha256:
+            raise ValueError(f"{part['path']} was changed after the run was sent.")
 
 
 def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]], dict[str, Any]], dict[str, Any]]:

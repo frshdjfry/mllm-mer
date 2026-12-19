@@ -4,11 +4,12 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
 from run_experiment import find_run_folder, resume_command, save_run_output, save_run_status
-from schemas import BatchJobRecord
+from schemas import BatchJobRecord, write_whole
 from vertex_batch import VertexBatchClient
 
 RAW_OUTPUT_FILENAME = "raw_output.jsonl"
@@ -40,59 +41,73 @@ def run_collect_results(
         return clients[backend]
 
     collected_experiments: list[str] = []
-
     for record in pending_records:
         client = client_for(record.backend or "vertex")
-        if record.backend in ("", "vertex"):
-            status = client.get_job_status(record.job_id)
-        else:
-            try:
-                status = client.get_job_status(record.job_id, record.output_uri_prefix)
-            except (OSError, subprocess.CalledProcessError) as error:
-                # e.g. a Slurm job checked on a machine without sacct: skip it, collect the rest.
-                print(f"Skipped {record.experiment_id}: could not check its status ({error})", file=sys.stderr)
-                continue
-        update_job_status(registry_path, record.job_id, status)
-
-        # A run of run-experiment has its own folder; None for the old submit commands.
-        run_folder = find_run_folder(local_artifacts_root / record.experiment_id, record.job_id)
-        if not client.job_is_finished(status):
-            if status == "JOB_STATE_STOPPED":  # a Qwen run that stopped part-way: say so, don't skip silently
-                how = (f"Resume with:\n  {resume_command(run_folder)}" if run_folder else
-                       "It was made with the old commands; to resume it, go back to the git tag old-submit-commands.")
-                print(f"Not collected: {record.experiment_id} stopped part-way. {how}", file=sys.stderr)
-            continue
-        if not client.job_succeeded(status):
-            if run_folder:
-                save_run_status(run_folder, status)
-                print(f"No answers: {run_folder} ended with {status}", file=sys.stderr)
-            mark_job_collected(registry_path, record.job_id, status)
-            continue
-
-        batch_job = client.get_batch_job(record.job_id)
-        output_text = client.download_job_output_text(
-            batch_job,
-            output_uri_prefix=record.output_uri_prefix,
-        )
-        if not output_text.strip():
-            continue
-
-        if run_folder:
-            # Raw answers only; the results table for these runs comes with the output refactor (D19-D21).
-            print(save_run_output(run_folder, output_text, status), file=sys.stderr)
-            mark_job_collected(registry_path, record.job_id, status)
-            collected_experiments.append(record.experiment_id)
-            continue
-
-        results_dir = local_artifacts_root / record.experiment_id / "results"
-        results_dir.mkdir(parents=True, exist_ok=True)
-        (results_dir / RAW_OUTPUT_FILENAME).write_text(output_text, encoding="utf-8")
-
-        write_parsed_results(record, local_artifacts_root, output_text)
-        mark_job_collected(registry_path, record.job_id, status)
-        collected_experiments.append(record.experiment_id)
-
+        try:
+            if collect_job(record, client, registry_path, local_artifacts_root):
+                collected_experiments.append(record.experiment_id)
+        except Exception as error:  # noqa: BLE001 - one problem job must not keep the others from being collected
+            print(f"Could not collect {record.experiment_id}: {type(error).__name__}: {error}", file=sys.stderr)
     return collected_experiments
+
+
+def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_artifacts_root: Path) -> bool:
+    """Fetch the answers of one job, if it has ended. Returns whether there were any."""
+    if record.backend in ("", "vertex"):
+        status = client.get_job_status(record.job_id)
+    else:
+        try:
+            status = client.get_job_status(record.job_id, record.output_uri_prefix)
+        except (OSError, subprocess.CalledProcessError) as error:
+            # e.g. a Slurm job checked on a machine without sacct: skip it, collect the rest.
+            print(f"Skipped {record.experiment_id}: could not check its status ({error})", file=sys.stderr)
+            return False
+    update_job_status(registry_path, record.job_id, status)
+
+    # A run of run-experiment has its own folder; None for the old submit commands.
+    experiment_folder = local_artifacts_root / record.experiment_id
+    run_folder = find_run_folder(experiment_folder, record.job_id)
+    if not client.job_is_finished(status):
+        if status == "JOB_STATE_STOPPED":  # a Qwen run that stopped part-way: say so, don't skip silently
+            if run_folder:
+                save_run_status(run_folder, status)  # still "running" if the window was closed
+            how = (f"Resume with:\n  {resume_command(run_folder, registry_path)}" if run_folder else
+                   "It was made with the old commands; to resume it, go back to the git tag old-submit-commands.")
+            print(f"Not collected: {record.experiment_id} stopped part-way. {how}", file=sys.stderr)
+        else:
+            print(f"Not finished yet: {record.experiment_id} ({status})", file=sys.stderr)
+        return False
+    if not run_folder and not (experiment_folder / "request_metadata.csv").is_file():
+        raise ValueError(f"the folder of job {record.job_id} is not in {local_artifacts_root}; was it renamed or moved?")
+
+    try:
+        output_text = client.download_job_output_text(
+            client.get_batch_job(record.job_id), output_uri_prefix=record.output_uri_prefix)
+    except (ValueError, FileNotFoundError):  # there is none
+        if client.job_succeeded(status):
+            raise
+        output_text = ""
+    if not output_text.strip():
+        if client.job_succeeded(status):
+            print(f"Not collected: {record.experiment_id} has ended, but its output is empty", file=sys.stderr)
+            return False
+        if run_folder:
+            save_run_status(run_folder, status)
+        print(f"No answers: {run_folder or experiment_folder} ended with {status}", file=sys.stderr)
+        mark_job_collected(registry_path, record.job_id, status)
+        return False
+
+    # A job that expired or was cancelled can still have answered some requests.
+    if run_folder:
+        # Raw answers only; the results table for these runs comes with the output refactor (D19-D21).
+        print(save_run_output(run_folder, output_text, status), file=sys.stderr)
+    else:
+        results_dir = experiment_folder / "results"
+        results_dir.mkdir(parents=True, exist_ok=True)
+        write_whole(results_dir / RAW_OUTPUT_FILENAME, output_text)
+        write_parsed_results(record, local_artifacts_root, output_text)
+    mark_job_collected(registry_path, record.job_id, status)
+    return True
 
 
 def run_rebuild_results(registry_path: Path, local_artifacts_root: Path) -> list[str]:

@@ -16,6 +16,7 @@ Used by run_experiment.py.
 from __future__ import annotations
 
 import base64
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,11 @@ def format_qwen(line: dict[str, Any], model: ModelConfig, audio_path: str, inclu
                 raise ValueError(f"{line['request_id']}: Qwen has no name for audio type {line['audio']['mime_type']}")
             data = f"<audio bytes of {audio_path}>"
             if include_audio:
-                data = "data:;base64," + base64.b64encode(Path(audio_path).read_bytes()).decode("ascii")
+                audio = Path(audio_path).read_bytes()
+                # Checked here too, because a run can take hours after the check at the start.
+                if hashlib.sha256(audio).hexdigest() != line["audio"]["sha256"]:
+                    raise ValueError(f"{audio_path} was changed after the run started; nothing was sent for {line['request_id']}.")
+                data = "data:;base64," + base64.b64encode(audio).decode("ascii")
             content.append({
                 "type": "input_audio",
                 "input_audio": {"data": data, "format": QWEN_AUDIO_FORMATS[line["audio"]["mime_type"]]},

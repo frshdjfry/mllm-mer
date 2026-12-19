@@ -109,8 +109,9 @@ python cli.py resume-run --experiment <name> --run <run name> --send
 ```
 
 It asks only for the missing answers, with the settings the run started with. Only the
-request in progress when it stopped can be charged twice. A request Qwen refuses (e.g.
-content inspection) is logged in `rejected_requests.jsonl` and the run goes on.
+request in progress when it stopped can be charged twice. A song that Qwen's content
+inspection refuses is logged in `rejected_requests.jsonl`, the run goes on, and that request
+is never sent again. Any other error, such as an overdue account, stops the run.
 
 Qwen only repeats back the model name we asked for, so it does not prove which version
 answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.

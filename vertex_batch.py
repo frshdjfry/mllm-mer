@@ -11,6 +11,8 @@ def parse_gcs_uri(uri: str) -> tuple[str, str]:
     parsed = urlparse(uri)
     if parsed.scheme != "gs" or not parsed.netloc:
         raise ValueError(f"Expected a gs:// URI, got: {uri}")
+    if "#" in uri or "?" in uri:  # urlparse drops everything after them, so we would look in another folder
+        raise ValueError(f"A gs:// address cannot contain # or ?: {uri}. Rename the folder in the bucket.")
     return parsed.netloc, parsed.path.lstrip("/")
 
 
@@ -115,10 +117,11 @@ class VertexBatchClient:
         raise ValueError("Batch job output is missing both file_name and downloadable GCS outputs.")
 
     def job_is_finished(self, status: str) -> bool:
-        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED"}
+        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED",
+                          "JOB_STATE_EXPIRED"}
 
     def job_succeeded(self, status: str) -> bool:
-        return status == "JOB_STATE_SUCCEEDED"
+        return status in {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"}
 
     def _build_storage_client(self, project: str) -> Any:
         from google.cloud import storage
