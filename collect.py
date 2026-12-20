@@ -46,8 +46,8 @@ def run_collect_results(
 
     collected_experiments: list[str] = []
     for record in pending_records:
-        client = client_for(record.backend or "vertex")
         try:
+            client = client_for(record.backend or "vertex")  # e.g. no key on this computer: the other jobs still count
             if collect_job(record, client, registry_path, local_artifacts_root):
                 collected_experiments.append(record.experiment_id)
         except Exception as error:  # noqa: BLE001 - one problem job must not keep the others from being collected

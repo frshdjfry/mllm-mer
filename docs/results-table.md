@@ -23,7 +23,7 @@ Each row has one label: the first in this list that fits.
 | `result` | Meaning |
 |---|---|
 | `missing` | Nothing came back for this request, e.g. because the job expired. |
-| `refused` | The vendor blocked it because of its content. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
+| `refused` | The vendor blocked it because of its content, or GPT declined to answer. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
 | `error` | The vendor reported any other error, or the answer broke off on the way. Also GPT's `invalid_prompt`, which can be a block or a mistake in the request: read `note`. |
 | `ok` | The answer has every field listed in the prompt file, each of the type given there. |
 | `cut_off` | The model reached its length limit, and the answer is not `ok`. |

@@ -321,6 +321,33 @@ class GptRunTest(unittest.TestCase):
         self.assertIn("Requests:   1 (only those that were not ok: 1 error)", shown)
         self.assertIn("Left out:   2 that OpenAI blocked", shown)
 
+    def test_in_a_text_only_experiment_a_block_leaves_out_only_that_song(self) -> None:
+        (self.tmp / "lyrics.csv").write_text("file_id,transcription,trials\na,first words,2\nb,other words,1\n")
+        build_experiment("example", self.tmp / "prompt.yaml", self.root, transcriptions=self.tmp / "lyrics.csv",
+                         now=NOW + timedelta(minutes=1))
+        name = f"{EXPERIMENT[:-4]}0305"
+        with contextlib.redirect_stdout(io.StringIO()):
+            send_run(prepare_run(name, MODEL, self.root, self.client), self.client, self.registry, now=NOW)
+        self.openai.finish(answers=[], failures=[failure(A1, "bio_policy"), failure(A2, "server_error"), failure(B1, "server_error")])
+        self.collect()
+        run = prepare_retry(name, RUN, self.root, self.client)
+        self.assertEqual(([line["request_id"] for line in run.lines], run.never_again), ([B1], 2))
+
+    def test_one_job_that_cannot_be_checked_here_does_not_stop_the_others(self) -> None:
+        self.send()
+        self.openai.finish(answers=[answer(A1), answer(A2), answer(B1)])
+        later = self.prepare(experiment_id=EXPERIMENT)
+        with contextlib.redirect_stdout(io.StringIO()):
+            send_run(later, self.client, self.registry, now=NOW + timedelta(hours=1))
+        self.openai.finish(answers=[answer(A1), answer(A2), answer(B1)])
+        no_key = ValueError("OPENAI_API_KEY is not set")
+        with mock.patch.object(collect, "OpenAIBatchClient", side_effect=[no_key, self.client]), \
+                contextlib.redirect_stderr(io.StringIO()) as messages:
+            collected = collect.run_collect_results(self.registry, self.root, None, "global")
+        self.assertIn("OPENAI_API_KEY is not set", messages.getvalue())
+        self.assertEqual(collected, [EXPERIMENT])  # the second job, although the first could not be checked
+        self.assertEqual([record.result_collected for record in read_registry(self.registry)], ["false", "true"])
+
     def test_a_retry_that_openai_never_ran_does_not_count(self) -> None:
         self.first_run([answer(A1), answer(A2)], [failure(B1, "server_error")])
         self.openai.job_error = api_error(429)  # it refused to make the job

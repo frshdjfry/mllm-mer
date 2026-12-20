@@ -743,8 +743,8 @@ def prepare_retry(
 
 
 def what_is_asked(line: dict[str, Any]) -> tuple[Any, str]:
-    """The song and the prompt, which are the same for every trial."""
-    return (line["audio"] or {}).get("sha256"), line["prompt_text_sha256"]
+    """The song and the prompt, which are the same for every trial. Text-only songs have no audio, so not by its checksum."""
+    return line["file_id"], line["prompt_instance_id"]
 
 
 def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_received: Sequence[str]) -> set[str]:

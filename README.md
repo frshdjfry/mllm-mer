@@ -117,7 +117,7 @@ answers repeatable; use `trials` to measure how much they vary.
 - **Long songs:** OpenAI accepts 64 MB of audio per request after decoding. Uncompressed CD quality reaches
   that after about 6 minutes. The code does not check this; such a request would come back as `error`.
 - **If OpenAI rejects the whole request file,** it says so only after the job was made. `collect-results`
-  then shows the reason. No song was processed, so fix the problem and use `run-experiment` again.
+  then shows the reason. No song was processed, so fix the problem and send it again: `run-experiment`, or `retry-run` if it was a retry.
 
 ### If a Qwen run stops
 

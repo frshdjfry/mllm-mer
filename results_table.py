@@ -35,6 +35,7 @@ from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, 
 
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
 SENDING = "sending"  # until we know that it was sent. Music Flamingo on this computer: until it has ended
+TOKEN_COUNTS = ("input_tokens", "output_tokens", "reasoning_tokens")
 INTERRUPTED = "interrupted"  # Ctrl-C while Music Flamingo was answering on this computer
 
 
@@ -200,9 +201,10 @@ def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]])
 
 def add_tokens(answers: list[Answer]) -> dict[str, int | None]:
     """The tokens of a whole run, for reporting what it took. None if the vendor does not count them."""
-    counted = [answer for answer in answers if answer.output_tokens is not None]
+    # Gemini gives no output count when it wrote nothing, but its input and thinking are still charged.
+    counted = [answer for answer in answers if any(getattr(answer, name) is not None for name in TOKEN_COUNTS)]
     totals: dict[str, int | None] = {"answers_counted": len(counted)}
-    for name in ("input_tokens", "output_tokens", "reasoning_tokens"):
+    for name in TOKEN_COUNTS:
         numbers = [getattr(answer, name) for answer in counted if getattr(answer, name) is not None]
         totals[name] = sum(numbers) if numbers else None
     return totals

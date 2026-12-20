@@ -295,6 +295,18 @@ class ResultsTableTest(unittest.TestCase):
         self.assertEqual(json.loads((run / "run_info.json").read_text())["tokens"],
                          {"answers_counted": 3, "input_tokens": 300, "output_tokens": 6, "reasoning_tokens": 50})
 
+    def test_the_tokens_of_an_answer_without_text_are_counted_too(self) -> None:
+        """Gemini gives no output count when it wrote nothing, e.g. when it blocked the request; the input is still charged."""
+        self.make()
+        blocked = gemini(IDS[0], "")
+        blocked["response"].update(promptFeedback={"blockReason": "PROHIBITED_CONTENT"}, usageMetadata={"promptTokenCount": 100})
+        thinking = gemini(IDS[1], "")
+        thinking["response"]["usageMetadata"] = {"promptTokenCount": 100, "thoughtsTokenCount": 900}
+        run = self.run_of("m", [blocked, thinking])
+        self.build()
+        self.assertEqual(json.loads((run / "run_info.json").read_text())["tokens"],
+                         {"answers_counted": 2, "input_tokens": 200, "output_tokens": None, "reasoning_tokens": 900})
+
     def test_every_experiment_only_when_asked(self) -> None:
         """It would also write the tables of the old experiments again, with other columns."""
         self.make()
