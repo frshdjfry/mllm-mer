@@ -152,7 +152,7 @@ class QwenRunTest(unittest.TestCase):
         for path in self.run_folder.iterdir():
             self.assertNotIn("base64,", path.read_text(), path.name)
         self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])  # nothing left to fetch
-        self.assertEqual(run_rebuild_results(self.registry, self.root), [])
+        self.assertEqual(run_rebuild_results(self.registry, self.root), [EXPERIMENT])
 
     def test_checking_sends_and_writes_nothing(self) -> None:
         self.prepare()

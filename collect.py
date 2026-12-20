@@ -8,6 +8,7 @@ from typing import Any
 
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
+from results_table import build_results_table
 from run_experiment import find_run_folder, resume_command, save_run_output, save_run_status
 from schemas import BatchJobRecord, write_whole
 from vertex_batch import VertexBatchClient
@@ -110,14 +111,31 @@ def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_
     return True
 
 
-def run_rebuild_results(registry_path: Path, local_artifacts_root: Path) -> list[str]:
-    """Rebuild the parsed tables of collected jobs from their saved raw output.
+def run_rebuild_results(registry_path: Path, local_artifacts_root: Path, only: str | None = None) -> list[str]:
+    """Make the results tables again from the saved raw answers, which are only read.
 
-    Reads results/raw_output.jsonl and never writes it, so model output stays
-    exactly as returned. Use after the results table format changes.
+    only: the name of one experiment; without it, all of them. Returns the names of those that now have a table.
     """
+    if only and not (local_artifacts_root / only).is_dir():
+        raise ValueError(f"No experiment at {local_artifacts_root / only}")
     rebuilt: list[str] = []
+    # Experiments made with build-requests: results.csv, with every run in it.
+    for path in sorted(local_artifacts_root.glob("*/experiment.json")):
+        name = path.parent.name
+        if (only and name != only) or not (path.parent / "runs").is_dir():
+            continue
+        try:
+            has_table, summary = build_results_table(path.parent)
+        except (ValueError, KeyError, OSError) as error:  # one problem must not keep the others from being made
+            print(f"Could not make the table of {name}: {type(error).__name__}: {error}", file=sys.stderr)
+            continue
+        print(summary, file=sys.stderr)
+        if has_table:
+            rebuilt.append(name)
+    # Experiments from before 2026-12-18: the older tables, as they were.
     for record in read_registry(registry_path):
+        if only and record.experiment_id != only:
+            continue
         raw_output_path = local_artifacts_root / record.experiment_id / "results" / RAW_OUTPUT_FILENAME
         if record.result_collected != "true" or not raw_output_path.is_file():
             continue

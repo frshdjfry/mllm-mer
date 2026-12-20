@@ -6,6 +6,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# The columns of results.csv, in order (docs/results-table.md). The prompt's variables come after
+# REQUEST_COLUMNS, and the fields of its response_schema after ANSWER_COLUMNS.
+REQUEST_COLUMNS = ["experiment_id", "run_id", "request_id", "dataset_id", "file_id", "audio_path", "audio_sha256",
+                   "prompt_id", "prompt_instance_id", "prompt_text_sha256", "trial"]
+RUN_COLUMNS = ["model", "model_served", "thinking", "submitted_at"]
+ANSWER_COLUMNS = ["result", "repairs", "note", "attempt", "first_failure", "retry_run_id", "finish_reason",
+                  "input_tokens", "output_tokens", "reasoning_tokens"]
+LAST_COLUMNS = ["extra_fields", "raw_answer", "reasoning"]
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()

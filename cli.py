@@ -77,8 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     rebuild_parser = subparsers.add_parser(
         "rebuild-results",
-        help="Rebuild results tables of collected jobs from their saved raw output (raw output is not changed).",
+        help="Make the results tables again from the saved raw answers, which are only read.",
     )
+    rebuild_parser.add_argument("--experiment", help="Only this experiment (default: all)")
     add_shared_args(rebuild_parser)
 
     return parser
@@ -208,7 +209,10 @@ def main() -> None:
         return
 
     if args.command == "rebuild-results":
-        rebuilt = run_rebuild_results(registry_path=registry_path, local_artifacts_root=artifacts_root)
+        try:
+            rebuilt = run_rebuild_results(registry_path, artifacts_root, only=args.experiment)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         for experiment_id in rebuilt:
             print(experiment_id)
         print(f"Rebuilt {len(rebuilt)} results tables.")

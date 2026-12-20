@@ -262,7 +262,8 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual((info["status"], info["requests_answered"], info["models_served"]), ("JOB_STATE_SUCCEEDED", 2, [MODEL]))
         self.assertFalse((self.folder / "results").exists())
         self.assertEqual(self.collect()[0], [])  # not collected twice
-        self.assertEqual(collect.run_rebuild_results(self.registry, self.root), [])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(collect.run_rebuild_results(self.registry, self.root), [EXPERIMENT])
 
     def test_collect_warns_about_missing_answers(self) -> None:
         self.answer(self.send(), count=1)

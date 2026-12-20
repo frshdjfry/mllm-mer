@@ -1,7 +1,8 @@
 # The results table (`results.csv`)
 
-**Status:** rules agreed 2026-12-20, not in the code yet (output refactor). Why they are as they
-are: `docs/decisions.md`, same date.
+**Status:** `python cli.py rebuild-results --experiment <experiment>` makes the table. Not in the
+code yet (output refactor): making it by itself when answers arrive, and everything about retries.
+Why the rules are as they are: `docs/decisions.md`, 2026-12-20.
 
 `outputs/experiments/<experiment>/results.csv` holds the answers of every model the experiment
 was sent to. It is made from the saved raw answers, which are only read. It can be made again at
@@ -11,7 +12,8 @@ any time, so never edit it by hand.
 so a request whose answer was lost still has a row. If a model was run twice, both runs are in
 the table: choose by `run_id` before analysing.
 
-A run that is still going, or stopped before it ended, is left out and named on screen.
+A run that is still going, or stopped before it ended, is left out and named on screen. If a vendor
+sends two answers to one request, the row shows the first that is `ok`, and `note` says so.
 
 ## `result`: what became of the request
 
@@ -39,7 +41,7 @@ is not checked here; that belongs in lalm-mer-bench.
 
 ## `note`: the details
 
-Every row that is not `ok` has a note.
+Every row that is not `ok` has a note. An `ok` row has one only if two answers came back.
 
 | `result` | What `note` says |
 |---|---|
