@@ -278,9 +278,34 @@ class ResultsTableTest(unittest.TestCase):
         info, old_info = json.loads(after[run / "run_info.json"]), json.loads(before[run / "run_info.json"])
         self.assertEqual(info, {**old_info, "results": {"ok": 1, "refused": 1, "missing": 1},
                                 "requests_not_ok": {"refused": [IDS[1]], "missing": [IDS[2]]},
-                                "requests_answered_twice": [], "answers_to_no_request": []})
+                                "requests_answered_twice": [], "answers_to_no_request": [],
+                                "tokens": {"answers_counted": 0, "input_tokens": None, "output_tokens": None, "reasoning_tokens": None}})
         self.build()
         self.assertEqual({path: path.read_bytes() for path in after}, after)
+
+    def test_the_tokens_of_a_run_include_every_answer_that_came_back(self) -> None:
+        """Also one that is not ok, and both of two answers to one request: each was paid for."""
+        self.make()
+        lines = [gemini(IDS[0], '{"joy": 1}'), gemini(IDS[0], '{"joy": 2}'), gemini(IDS[1], "no")]
+        for number, line in enumerate(lines, start=1):
+            line["response"]["usageMetadata"] = {"promptTokenCount": 100, "candidatesTokenCount": number}
+        lines[0]["response"]["usageMetadata"]["thoughtsTokenCount"] = 50
+        run = self.run_of("m", [*lines, gemini(IDS[2], "")])  # the last without a count
+        self.build()
+        self.assertEqual(json.loads((run / "run_info.json").read_text())["tokens"],
+                         {"answers_counted": 3, "input_tokens": 300, "output_tokens": 6, "reasoning_tokens": 50})
+
+    def test_the_tokens_of_an_answer_without_text_are_counted_too(self) -> None:
+        """Gemini gives no output count when it wrote nothing, e.g. when it blocked the request; the input is still charged."""
+        self.make()
+        blocked = gemini(IDS[0], "")
+        blocked["response"].update(promptFeedback={"blockReason": "PROHIBITED_CONTENT"}, usageMetadata={"promptTokenCount": 100})
+        thinking = gemini(IDS[1], "")
+        thinking["response"]["usageMetadata"] = {"promptTokenCount": 100, "thoughtsTokenCount": 900}
+        run = self.run_of("m", [blocked, thinking])
+        self.build()
+        self.assertEqual(json.loads((run / "run_info.json").read_text())["tokens"],
+                         {"answers_counted": 2, "input_tokens": 200, "output_tokens": None, "reasoning_tokens": 900})
 
     def test_every_experiment_only_when_asked(self) -> None:
         """It would also write the tables of the old experiments again, with other columns."""

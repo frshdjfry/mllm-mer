@@ -10,6 +10,7 @@ from experiment import build_experiment, describe_experiment
 from experiment_files import DEFAULT_ARTIFACTS_ROOT
 from local_backend import LocalGpuClient, load_machine_config
 from model_config import load_model
+from openai_batch import OpenAIBatchClient
 from results_table import summarise_run
 from run_experiment import (
     DEFAULT_REGISTRY_PATH,
@@ -28,7 +29,7 @@ from vertex_batch import VertexBatchClient
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, Qwen Omni, Music Flamingo).")
+    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen Omni, Music Flamingo).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     build_requests_parser = subparsers.add_parser(
@@ -82,9 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     retry_parser.add_argument("--experiment", required=True, help="Experiment name")
     retry_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
     retry_parser.add_argument(
-        "--not-at-google", nargs="+", metavar="RUN", default=[],
-        help="[Gemini] Earlier retries that Google may have received, but that you looked for and did not find among its batch "
-        "jobs. retry-run says when you need this, and names them",
+        "--not-received", nargs="+", metavar="RUN", default=[],
+        help="[Gemini, GPT] Earlier retries that Google or OpenAI may have received, but that you looked for and did not find among its "
+        "batch jobs. retry-run says when you need this, and names them",
     )
     retry_parser.add_argument("--send", action="store_true", help="Really send them. Without it, nothing is sent")
     add_shared_args(retry_parser)
@@ -141,6 +142,8 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             if not args.project:
                 parser.error("--project is required for Gemini, or set GOOGLE_CLOUD_PROJECT")
             client = VertexBatchClient(project=args.project, location=args.location)
+        elif backend == "openai":
+            client = connect_to(OpenAIBatchClient)
         else:
             client = connect_to_qwen()
         run = prepare_run(
@@ -174,11 +177,13 @@ def retry_command_line(args: argparse.Namespace) -> None:
         backend = info["model"]["backend"]
         if backend == "vertex":
             client = VertexBatchClient(project=project, location=location)
+        elif backend == "openai":
+            client = connect_to(OpenAIBatchClient)
         elif backend == "qwen":
             client = connect_to_qwen()
         else:
             client = LocalGpuClient(info["machine_config"])
-        run = prepare_retry(args.experiment, args.run, args.artifacts_root, client, not_at_google=args.not_at_google)
+        run = prepare_retry(args.experiment, args.run, args.artifacts_root, client, not_received=args.not_received)
         show_and_send(run, client, args, project, location)
     except RunStopped as error:
         raise SystemExit(str(error)) from error
@@ -202,11 +207,16 @@ def resume_command_line(args: argparse.Namespace) -> None:
 
 
 def connect_to_qwen():
-    """The function that calls Qwen. Makes no call, but stops here if the key or the openai package is missing."""
+    """The function that calls Qwen."""
+    return connect_to(lambda: qwen_api.build_openai_call(*qwen_api.api_settings()))
+
+
+def connect_to(make_client):
+    """Qwen's or OpenAI's client. Makes no call, but stops here if the key or the openai package is missing."""
     try:
-        return qwen_api.build_openai_call(*qwen_api.api_settings())
+        return make_client()
     except ModuleNotFoundError as error:
-        raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=1.52'") from error
+        raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=3.74.1'") from error
 
 
 def main() -> None:

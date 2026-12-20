@@ -197,6 +197,7 @@ class RunExperimentTest(unittest.TestCase):
         for changes, message in (
             ({"experiment_id": "other"}, "No experiment"),
             ({"model_key": "gemini-9"}, "Unknown model"),
+            ({"model_key": "gpt-6.3-astra"}, "reads audio from this computer"),
             ({"audio_folder": ""}, "--audio-folder is required"),
             ({"audio_folder": str(self.audio)}, "must start with gs://"),
             ({"audio_folder": "gs://example-bucket/wrong"}, "missing from the bucket"),
@@ -254,7 +255,7 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()) as output:
             self.send()
         info = json.loads((self.folder / f"runs/{MODEL}__20260102T0304/run_info.json").read_text())
-        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT, "ConnectionError: lost"))
+        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT["vertex"], "ConnectionError: lost"))
         self.assertIn("before sending again", output.getvalue())
         self.assertFalse(self.registry.exists())
 
@@ -368,7 +369,7 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already retried"):
             prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
 
-    def test_a_retry_that_google_may_have_is_not_sent_again_unless_the_user_looked(self) -> None:
+    def test_a_retry_that_google_may_have_received_is_not_sent_again_unless_the_user_looked(self) -> None:
         folder = self.send()
         self.answer(folder, count=1)
         self.collect()
@@ -392,20 +393,20 @@ class RunExperimentTest(unittest.TestCase):
         self.gemini.batches.create = make_job
         runs = self.folder / "runs"
         [name] = [path.name for path in runs.iterdir() if path != folder]
-        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received.*{EXPERIMENT}__{name}\n.*example-project.*--not-at-google {name}"):
+        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received.*{EXPERIMENT}__{name}\n.*example-project.*--not-received {name}"):
             retry()
         self.assertEqual(len(self.gemini.jobs), 2)  # the first run, and the one retry
         (runs / name).rename(runs / f"{MODEL}__1")  # the next one is in the same minute
         self.gemini.batches.create = lost
         with self.assertRaisesRegex(SystemExit, "lost"):
-            retry("--not-at-google", f"{MODEL}__1")
+            retry("--not-received", f"{MODEL}__1")
         self.gemini.batches.create = make_job
         (runs / name).rename(runs / f"{MODEL}__2")
         # Having looked for the first says nothing about the second.
-        with self.assertRaisesRegex(SystemExit, f"(?s)Look for\n  {EXPERIMENT}__{MODEL}__2\nin .*--not-at-google {MODEL}__1 {MODEL}__2"):
-            retry("--not-at-google", f"{MODEL}__1")
+        with self.assertRaisesRegex(SystemExit, f"(?s)Look for\n  {EXPERIMENT}__{MODEL}__2\nin .*--not-received {MODEL}__1 {MODEL}__2"):
+            retry("--not-received", f"{MODEL}__1")
         self.assertEqual(len(self.gemini.jobs), 3)
-        both = ("--not-at-google", f"{MODEL}__1", f"{MODEL}__2")
+        both = ("--not-received", f"{MODEL}__1", f"{MODEL}__2")
         self.assertIn("Sent.", retry(*both))
         with self.assertRaisesRegex(SystemExit, "already retried"):
             retry(*both)
@@ -414,7 +415,7 @@ class RunExperimentTest(unittest.TestCase):
     def test_which_errors_prove_that_google_did_not_make_the_job(self) -> None:
         for code, refused in ((400, True), (403, True), (429, True), (408, False), (499, False), (500, False), (503, False), (None, False)):
             with self.subTest(code):
-                self.assertEqual(run_experiment.refused_by_google(type("APIError", (Exception,), {"code": code})()), refused)
+                self.assertEqual(run_experiment.refused_by_vendor(type("APIError", (Exception,), {"code": code})()), refused)
 
     def test_the_same_retry_in_two_windows_is_sent_once(self) -> None:
         folder = self.send()
@@ -454,9 +455,9 @@ class RunExperimentTest(unittest.TestCase):
         run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
         send_run(run, self.client, self.registry, project="p", location="global", now=NOW + timedelta(hours=1))
         (retry / "run_info.json").write_text(record[0])  # as it is when the computer stops at that moment
-        with self.assertRaisesRegex(ValueError, f"--not-at-google {retry.name}"):
+        with self.assertRaisesRegex(ValueError, f"--not-received {retry.name}"):
             prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
-        self.assertEqual(len(prepare_retry(EXPERIMENT, folder.name, self.root, self.client, not_at_google=[retry.name]).lines), 1)
+        self.assertEqual(len(prepare_retry(EXPERIMENT, folder.name, self.root, self.client, not_received=[retry.name]).lines), 1)
 
     def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
         folder = self.send()

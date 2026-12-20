@@ -4,6 +4,82 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-20 — How GPT-6.3 Astra runs
+
+**Status:** in the code. Tested with three real songs, 2026-12-20: all `ok`. Refusals, cut-off answers, errors and
+expired or rejected jobs have only been tested with a pretend OpenAI.
+
+**Decision: how it is sent.**
+- **As a batch job, like Gemini**, through OpenAI's Responses API. One run is one job.
+- **Each song is uploaded once per run**, and the requests refer to it by the ID OpenAI gives it.
+  The uploaded songs are set to expire after two days; a job takes 24 hours at most. A retry uploads
+  its songs again. A song is uploaded under part of its checksum instead of its own name, so that the
+  name cannot tell the model which song it is.
+- **Our record of what was sent names each song by its path**, because the upload ID is new each time.
+  The IDs are kept separately.
+- **Only the words of the prompt ask for JSON**, as for every model. We send no response schema and do not
+  switch on JSON mode, so nothing forces the form of the answer.
+- **Files in a format OpenAI does not list, such as FLAC, are refused before anything is sent.** We do
+  not convert them, because the models would then not all get the same file.
+
+**Decision: what we set.** Temperature, top-p, reasoning effort and answer length stay at OpenAI's
+defaults (2026-11-24). We set three things, and none changes how the model answers:
+- a summary of the model's reasoning is asked for, as for Gemini;
+- `store: false`, so that answers are not kept on OpenAI's servers for later requests;
+- prompt caching is off (`prompt_cache_options.mode: explicit`, with nothing marked to be cached).
+  Writing to the cache costs 1.25 times the normal input price. By default OpenAI saves the song and the
+  prompt together, so another prompt about the same song cannot use it. With caching on, 2,745 of 3,440
+  input tokens of our three test songs were charged at the higher price, and nothing was used again. With it
+  off, the same songs had the same number of input tokens and no such charge. Only repeated `trials` could
+  save money, and in a batch they may all run before anything is saved.
+
+**Decision: when something goes wrong.** The rules of the next entry hold, with these additions:
+- **OpenAI checks the request file only after it has accepted the job.** If the job then gets the status
+  `failed`, no song was processed. It counts as not sent, so it does not use up the one retry.
+- **Connection lost while the job was being made:** as for Gemini, another retry is refused until the
+  user has looked for the job at OpenAI.
+- **Requests that fail come back in a separate file**, which is kept with the answers. Those that ran out
+  of time are `missing`, blocked ones `refused`, and all others `error`.
+
+**Why.**
+- A batch costs half as much as sending the requests one by one.
+- The retry rules know only whether a run was sent, not sent, or maybe sent. A run of several jobs could
+  be half sent. Audio put inside the requests quickly reaches the 200 MB that a request file may hold
+  (98 clips of 22-68 seconds are 136 MB), so a full dataset would have needed several jobs.
+- The docs do not say whether a batch accepts songs by upload ID, so we tried it on three clips
+  (2026-12-20): 3 of 3 were answered, with the same number of input tokens as when the audio was inside
+  the request.
+
+**Limitations.**
+- The model decides how much it reasons. In the nine test answers (three clips, sent three times) it used no
+  reasoning tokens at all. Gemini 4 reasons more by default (`HIGH`). This is a difference between the
+  models as their makers offer them, and should be reported with the results.
+- `gpt-6.3-astra` has no dated version, so OpenAI could change it without notice.
+- OpenAI may keep requests and answers for up to 30 days to check for abuse, even with `store: false`.
+- The answers of a job stay at OpenAI for 30 days, so collect them before that.
+- Not tried yet: refusals, answers that are cut off, jobs that expire or fail.
+
+## 2026-12-20 — Reporting what a model costs to run
+
+**Status:** in the code.
+
+**Decision.**
+- **Models behind an API:** report input, output and reasoning tokens per song, the average clip length,
+  and the price per million tokens with its date. Prices are in `config/models.yaml` and are copied into
+  `run_info.json` with each run, which also gets the run's total tokens.
+- **Music Flamingo:** report the GPU and the running time. Both are in the run's `machine_info.json`.
+  `model_loaded_at` separates loading the model from answering.
+
+**Why.** Prices change, so a price alone soon says little. With the tokens, readers can work out the cost
+at the prices of their day.
+
+**Limitations.**
+- Vendors count audio differently, and GPT counts it double. Compare costs between vendors, not tokens.
+- `qwen3.5-omni-plus` charges more for audio than for text, so its total input tokens are not enough to
+  work out the cost. The split is in `raw_output.jsonl`.
+- These are list prices: free quotas, credits and tax are left out. So are requests that failed without a count.
+- Our GPU time is not a price: what it costs depends on who owns the GPU.
+
 ## 2026-12-20 — One results table per experiment, and one way to handle failed requests
 
 **Status:** in the code. Every label and column: `docs/results-table.md`.
@@ -45,8 +121,10 @@ at all does not count as the one retry.
   count. If only some did not, those are used up, and stay `error`.
 - **Gemini:** if the connection was lost while the job was being made, or the command was killed while
   sending, Google may have it. Another retry is then refused, until the user has looked at Google's
-  list of jobs and adds `--not-at-google` with the name of that retry. Each such retry has to be named.
+  list of jobs and adds `--not-received` with the name of that retry. Each such retry has to be named.
   If the upload failed or Google refused the job, the retry does not count.
+- **GPT:** as for Gemini. A job that OpenAI made and then rejected, because the request file did not pass
+  its check, does not count either: no song was processed.
 - **Music Flamingo** cannot continue a run that stopped. The answers the retry did give are used, and
   `retry-run` can send the others again. Otherwise a time limit would end the retry for good. The
   same holds if the window was closed, once the model's program has ended too.
@@ -56,6 +134,13 @@ at all does not count as the one retry.
 Also from that review: `build-requests` refuses a field type other than the four that are checked,
 because an answer of `null` would count as `ok`. `rebuild-results` needs `--experiment` or `--all`,
 because it also makes the old tables again, with the columns of 2026-11-25.
+
+**Exception (2026-12-20): what OpenAI's own checks blocked is never retried.** Its error guide says not
+to send the same input again after a policy or moderation block. This covers the codes `bio_policy` and
+`misalignment_policy_violation`, and answers stopped by its content filter. It also covers
+`invalid_prompt`, which can be a block or a mistake in the request: the same request would then fail again
+anyway. The rule is about the input, so the other trials of the same song and prompt are not retried
+either. When GPT itself declines to answer, without a block, the usual one retry holds.
 
 **Why.**
 - Rows made from the list of requests cannot leave out a lost answer silently.
@@ -72,6 +157,10 @@ because it also makes the old tables again, with the columns of 2026-11-25.
 - Without the wait in rule 3, a few seconds without a connection would fail five songs at once.
 
 **Limitations.**
+- Blocked songs get a second chance with Gemini and Qwen but not with GPT. Compare models on
+  `first_failure`, which is not affected.
+- Only `retry-run` leaves blocked songs out. A new run of the same songs would send them again, so take
+  them off the song list first.
 - Music Flamingo does not sample at random by default, so its second answer will probably be the
   same as its first.
 - An account or connection problem uses up the first attempt of five requests each time, so solve

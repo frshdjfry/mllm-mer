@@ -17,6 +17,8 @@ from answers import read_answer, read_failure  # noqa: E402
 # person or a project: IDs, the prompt, the reasoning, Google's signature and the audio address.
 # 1 and 2: Gemini 4 Neon, inside a code block. 3: Qwen 3.8 Omni Flash, with reasoning.
 REAL = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-19.jsonl").read_text().splitlines()]
+# Two real GPT-6.3 Astra answers of 2026-12-20 (batch output lines). Only the IDs are changed.
+REAL_GPT = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-20_gpt.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -25,6 +27,13 @@ def line(text: str, finish_reason: str = "STOP", **others) -> dict:
     """A line of raw_output.jsonl with this answer."""
     return {"custom_id": "a__p__t1", "response": {
         "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": finish_reason}]}, **others}
+
+
+def gpt_line(text: str = "", status: str = "completed", **body) -> dict:
+    """A line of a GPT batch's output with this answer."""
+    message = {"type": "message", "phase": "final_answer", "content": [{"type": "output_text", "text": text}]}
+    return {"custom_id": "a__p__t1", "error": None, "response": {
+        "status_code": 200, "body": {"status": status, "error": None, "output": [message], **body}}}
 
 
 class RealAnswersTest(unittest.TestCase):
@@ -46,6 +55,14 @@ class RealAnswersTest(unittest.TestCase):
         # Qwen reports 682 tokens of output, of which 593 are reasoning. Gemini counts them apart.
         self.assertEqual((qwen.input_tokens, qwen.output_tokens, qwen.reasoning_tokens), (782, 89, 593))
         self.assertEqual((gemini.input_tokens, gemini.output_tokens, gemini.reasoning_tokens), (2452, 98, 893))
+
+
+    def test_gpt(self) -> None:
+        first, second = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_GPT]
+        self.assertEqual([(a.result, a.repairs, a.note, a.finish_reason, a.model_served) for a in (first, second)],
+                         [("ok", "none", "", "completed", "gpt-6.3-astra")] * 2)
+        self.assertEqual(list(first.values.values()), [8, 5, 3, 12, 20, 80, 65, 1, 16])
+        self.assertEqual((first.input_tokens, first.output_tokens, first.reasoning_tokens, first.reasoning), (1120, 52, 0, ""))
 
 
 class LabelTest(unittest.TestCase):
@@ -141,6 +158,53 @@ class FailedRequestTest(unittest.TestCase):
             self.assertEqual(answer.result, result, error)
             self.assertIn(error, answer.note)
         self.assertEqual(read_failure({"custom_id": "a", "error": "Error code: 400"}, True).note, "Error code: 400, no reason given")
+
+
+class GptTest(unittest.TestCase):
+    """GPT's other cases. None has come back for real yet: these follow OpenAI's documentation (read 2026-12-20)."""
+
+    def test_the_reasoning_is_kept_apart(self) -> None:
+        line = gpt_line('{"joy": 7}', usage={"input_tokens": 100, "output_tokens": 90, "output_tokens_details": {"reasoning_tokens": 70}})
+        line["response"]["body"]["output"].insert(0, {"type": "reasoning", "summary": [
+            {"type": "summary_text", "text": "Fast."}, {"type": "summary_text", "text": "Loud."}]})
+        line["response"]["body"]["output"].insert(1, {"type": "message", "phase": "commentary", "content": [
+            {"type": "output_text", "text": "Listening now."}]})
+        answer = read_answer(line, JOY)
+        self.assertEqual((answer.result, answer.raw_answer, answer.reasoning), ("ok", '{"joy": 7}', "Fast.\nLoud."))
+        self.assertEqual((answer.input_tokens, answer.output_tokens, answer.reasoning_tokens), (100, 20, 70))
+
+    def test_the_same_labels_and_repairs_as_for_other_models(self) -> None:
+        for text, result, repairs in (('```json\n[{"joy": 7}]\n```', "ok", "code_block+list"), ('{"sad": 1}', "incomplete", "none"),
+                                      ("", "empty", "none"), ("I would say 7.", "unexpected", "none")):
+            answer = read_answer(gpt_line(text), JOY)
+            self.assertEqual((answer.result, answer.repairs), (result, repairs))
+            self.assertNotIn("stopped because", answer.note)
+
+    def test_cut_off(self) -> None:
+        cut_off = read_answer(gpt_line('{"joy": ', "incomplete", incomplete_details={"reason": "max_output_tokens"}), JOY)
+        self.assertEqual((cut_off.result, cut_off.note), ("cut_off", "Length limit reached (max_output_tokens)"))
+        other = read_answer(gpt_line("", "incomplete", incomplete_details={"reason": "max_messages"}), JOY)
+        self.assertEqual((other.result, other.note), ("empty", "no text; stopped because: max_messages"))
+
+    def test_refused(self) -> None:
+        refusal = gpt_line()
+        refusal["response"]["body"]["output"][0]["content"] = [{"type": "refusal", "refusal": "I can't help with that."}]
+        blocked = gpt_line("", "failed", output=[], error={"code": "bio_policy", "message": "Blocked."})
+        for line, note in ((refusal, "Reason given: I can't help with that."), (blocked, "bio_policy: Blocked."),
+                           (gpt_line('{"joy"', "incomplete", incomplete_details={"reason": "content_filter"}), "Reason given: content_filter")):
+            answer = read_answer(line, JOY)
+            self.assertEqual((answer.result, answer.note), ("refused", note))
+
+    def test_lines_of_the_error_file(self) -> None:
+        expired = {"custom_id": "a", "response": None, "error": {"code": "batch_expired", "message": "Too late."}}
+        http = {"custom_id": "a", "error": None, "response": {"status_code": 400, "body": {
+            "error": {"message": "Unsupported audio.", "type": "invalid_request_error", "code": None}}}}
+        unclear = {"custom_id": "a", "error": {"code": "invalid_prompt", "message": "Invalid prompt."}, "response": None}
+        for line, result, note in ((expired, "missing", "batch_expired: Too late."), (http, "error", "invalid_request_error: Unsupported audio."),
+                                   (unclear, "error", "invalid_prompt: Invalid prompt."),
+                                   (gpt_line("", "failed", error={"code": "server_error", "message": "Sorry."}), "error", "server_error: Sorry.")):
+            answer = read_answer(line, JOY)
+            self.assertEqual((answer.result, answer.note), (result, note))
 
 
 class RulesPageTest(unittest.TestCase):

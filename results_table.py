@@ -35,6 +35,7 @@ from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, 
 
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
 SENDING = "sending"  # until we know that it was sent. Music Flamingo on this computer: until it has ended
+TOKEN_COUNTS = ("input_tokens", "output_tokens", "reasoning_tokens")
 INTERRUPTED = "interrupted"  # Ctrl-C while Music Flamingo was answering on this computer
 
 
@@ -45,6 +46,7 @@ class RunAnswers:
     by_request: dict[str, Answer]  # every request, in the order of requests.jsonl
     answered_twice: list[str]
     unknown: list[str]  # IDs of answers to no request of ours
+    tokens: dict[str, int | None]  # of every answer that came back, whatever its label
 
 
 def update_table(run_folder: Path) -> str:
@@ -146,6 +148,7 @@ def count_results(answers: RunAnswers) -> dict[str, Any]:
         "requests_not_ok": {label: ids for label, ids in by_label.items() if label != "ok"},
         "requests_answered_twice": answers.answered_twice,
         "answers_to_no_request": answers.unknown,
+        "tokens": answers.tokens,
     }
 
 
@@ -181,17 +184,30 @@ def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]])
     else:
         lines = lines_by_request(folder / RAW_OUTPUT)
     failures = lines_by_request(folder / REJECTED_FILENAME)
-    answers = {}
+    answers, received = {}, []
     for request in requests:
         request_id = request["request_id"]
         if request_id in lines:
-            answers[request_id] = choose([read_answer(line, request["response_schema"]) for line in lines[request_id]])
+            read = [read_answer(line, request["response_schema"]) for line in lines[request_id]]
+            received += read
+            answers[request_id] = choose(read)
         elif request_id in failures:
             answers[request_id] = read_failure(failures[request_id][-1], others_answered=bool(lines))
         else:
             answers[request_id] = Answer("missing", note=f"No answer came back; the run ended with {info['status']}")
     return RunAnswers(answers, answered_twice=[request_id for request_id in answers if len(lines.get(request_id, [])) > 1],
-                      unknown=sorted((lines.keys() | failures.keys()) - answers.keys()))
+                      unknown=sorted((lines.keys() | failures.keys()) - answers.keys()), tokens=add_tokens(received))
+
+
+def add_tokens(answers: list[Answer]) -> dict[str, int | None]:
+    """The tokens of a whole run, for reporting what it took. None if the vendor does not count them."""
+    # Gemini gives no output count when it wrote nothing, but its input and thinking are still charged.
+    counted = [answer for answer in answers if any(getattr(answer, name) is not None for name in TOKEN_COUNTS)]
+    totals: dict[str, int | None] = {"answers_counted": len(counted)}
+    for name in TOKEN_COUNTS:
+        numbers = [getattr(answer, name) for answer in counted if getattr(answer, name) is not None]
+        totals[name] = sum(numbers) if numbers else None
+    return totals
 
 
 def lines_by_request(path: Path, unfinished: bool = False) -> dict[str, list[dict[str, Any]]]:

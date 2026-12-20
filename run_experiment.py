@@ -36,13 +36,14 @@ import shlex
 import subprocess
 import sys
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import qwen_api
+from answers import model_served
 from experiment_files import (
     DEFAULT_ARTIFACTS_ROOT, NATIVE_REQUESTS, PARTIAL_OUTPUT, RAW_OUTPUT, RUN_INFO, load_experiment, only_one_writer, read_json,
     requests_sent, save_json,
@@ -50,11 +51,12 @@ from experiment_files import (
 from formatters import format_request
 from local_backend import LocalGpuClient
 from model_config import ModelConfig, load_model
+from openai_batch import OpenAIBatchClient, check_size
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
 from registry import append_registry_record, check_registry, mark_job_collected, read_registry, update_job_status
 from results_table import INTERRUPTED, SENDING, count_results, is_stopped_retry, read_run, update_table, why_unfinished
-from schemas import BatchJobRecord, utc_now_iso, write_whole
+from schemas import BatchJobRecord, BatchJobSubmission, utc_now_iso, write_whole
 from vertex_batch import VertexBatchClient, parse_gcs_uri
 
 DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
@@ -66,8 +68,11 @@ SUCCEEDED = "JOB_STATE_SUCCEEDED"
 RUNNING = "JOB_STATE_RUNNING"
 STOPPED = qwen_api.STOPPED
 NOT_SENT = "sending failed"
-# Gemini only: the connection was lost while the job was being made, so Google may have it.
-MAYBE_SENT = "sending failed, but Google may have received it"
+# Batch jobs only: the connection was lost while the job was being made, so the vendor may have it.
+VENDORS = {"vertex": "Google", "openai": "OpenAI"}
+MAYBE_SENT = {backend: f"sending failed, but {vendor} may have received it" for backend, vendor in VENDORS.items()}
+# GPT only: the ID that OpenAI gave each song, by its path.
+UPLOAD_IDS = "upload_ids.json"
 
 
 @dataclass(frozen=True)
@@ -85,7 +90,8 @@ class PreparedRun:
     earlier_runs: list[str]  # runs of this experiment with the same model
     retry_of: str = ""  # for a retry: the run it belongs to. lines are then only the requests that were not ok
     retried: dict[str, int] = field(default_factory=dict)  # for a retry: how many requests had each label
-    not_at_google: tuple[str, ...] = ()  # for a retry: earlier retries that the user looked for, and Google does not have
+    never_again: int = 0  # for a retry: how many requests are left out because OpenAI blocked them
+    not_received: tuple[str, ...] = ()  # for a retry: earlier retries that the user looked for, and the vendor does not have
 
 
 def prepare_run(
@@ -123,6 +129,8 @@ def prepare_run(
 
     check_lengths(lines, model)
     native_requests = [format_request(line, model, audio_folder) for line in lines]
+    if model.backend == "openai":
+        check_size(native_requests)
     checksums = audio_checksums(lines)
     if checksums and model.backend == "vertex":
         check_bucket_copy(checksums, experiment["audio_folder"], audio_folder, client)
@@ -155,6 +163,7 @@ def check_lengths(lines: list[dict[str, Any]], model: ModelConfig) -> None:
 def check_local_copy(checksums: dict[str, str], audio_folder: str, model: ModelConfig) -> None:
     """Every audio file must be the one in the audio list, and small enough to send."""
     max_base64_bytes = model.limits.get("max_base64_bytes")
+    max_file_bytes = model.limits.get("max_file_bytes")
     problems = []
     for path, sha256 in checksums.items():
         local_path = Path(audio_folder) / path
@@ -163,6 +172,8 @@ def check_local_copy(checksums: dict[str, str], audio_folder: str, model: ModelC
             continue
         if sha256_file(local_path) != sha256:
             problems.append(f"{path}: not the file in the audio list")
+        if max_file_bytes and local_path.stat().st_size > max_file_bytes:
+            problems.append(f"{path}: too large to send ({local_path.stat().st_size} bytes; the limit is {max_file_bytes})")
         encoded_size = 4 * ((local_path.stat().st_size + 2) // 3)  # its length as base64, the form it is sent in
         if max_base64_bytes and encoded_size >= max_base64_bytes:
             problems.append(f"{path}: too large to send ({encoded_size} bytes as base64; the limit is {max_base64_bytes})")
@@ -220,6 +231,8 @@ def describe_run(run: PreparedRun) -> str:
         *([f"Retry of:   {run.retry_of}, with the same settings. Each request can be retried once"] if run.retry_of else []),
         f"Model:      {run.model.key}",
         f"Requests:   {len(run.native_requests)} ({what})",
+        *([f"Left out:   {run.never_again} that OpenAI blocked, or whose song and prompt it blocked; it does not allow sending those again"]
+          if run.never_again else []),
         f"Audio:      {run.audio_files_checked} files in {run.audio_folder}, every file matches its checksum"
         if run.audio_folder else "Audio:      none (text only)",
         f"Settings:   {run.model.settings_sent or 'none'}; everything else is the vendor's default",
@@ -244,7 +257,7 @@ def send_run(
 ) -> Path:
     """Make the run folder and send the requests. Returns the run folder.
 
-    client is the VertexBatchClient for Gemini, the function that calls Qwen (qwen_api.CallFn),
+    client is the VertexBatchClient for Gemini, the OpenAIBatchClient for GPT, the function that calls Qwen (qwen_api.CallFn),
     or the LocalGpuClient for Music Flamingo.
     Every run is added to the registry, the list of jobs.
     """
@@ -257,7 +270,7 @@ def send_run(
             client.run_lock = lock
             start_on_gpu(folder, run.model, client, registry_path, run.experiment)
         else:
-            send_to_google(folder, run, client, registry_path)
+            send_batch_job(folder, run, client, registry_path)
     return folder
 
 
@@ -305,30 +318,28 @@ def make_run_folder(
     return folder, lock
 
 
-def send_to_google(folder: Path, run: PreparedRun, client: VertexBatchClient, registry_path: Path) -> None:
-    """Upload the requests and make the batch job."""
+def send_batch_job(
+    folder: Path, run: PreparedRun, client: VertexBatchClient | OpenAIBatchClient, registry_path: Path,
+) -> None:
+    """Upload what the job needs, and make the job at Google or OpenAI."""
     info = read_json(folder / RUN_INFO)
-    native_path = folder / NATIVE_REQUESTS
-    remote_path = f"{run.batch_folder}/{info['experiment_id']}/{folder.name}/{NATIVE_REQUESTS}"
-    display_name = f"{info['experiment_id']}__{folder.name}"
+    name = f"{info['experiment_id']}__{folder.name}"
+    if run.model.backend == "vertex":
+        upload = upload_to_google
+    else:
+        upload = upload_to_openai
     asked = False
     try:
-        client.upload_file(native_path, remote_path)
+        make_job = upload(folder, run, client, name)
         asked = True
-        job = client.submit_batch_job(
-            display_name=display_name,
-            model=f"publishers/google/models/{run.model.model_name}",
-            input_jsonl_uri=remote_path,
-            # Where Google writes the answers when we don't name a place: next to the request file.
-            output_uri_prefix=f"{remote_path.removesuffix('.jsonl')}/dest",
-        )
+        job = make_job()
     except BaseException as error:
-        maybe_sent = asked and not refused_by_google(error)
-        info.update(status=MAYBE_SENT if maybe_sent else NOT_SENT, error=f"{type(error).__name__}: {error}")
+        maybe_sent = asked and not refused_by_vendor(error)
+        info.update(status=MAYBE_SENT[run.model.backend] if maybe_sent else NOT_SENT, error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
         if maybe_sent:
-            print(f"Sending failed, but Google may still have received it: look for\n  {display_name}\n"
-                  f"in the batch jobs of project {info['project']} before sending again.")
+            print(f"Sending failed, but {VENDORS[run.model.backend]} may still have received it: look for\n  {name}\n"
+                  f"{where_listed(info)} before sending again.")
         raise
     info.update(status=job.status, job={
         "job_id": job.job_id, "submitted_at": job.submitted_at,
@@ -338,9 +349,43 @@ def send_to_google(folder: Path, run: PreparedRun, client: VertexBatchClient, re
     list_sent_job(registry_path, registry_record(run.experiment, run.model, info))
 
 
-def refused_by_google(error: BaseException) -> bool:
-    """Did Google answer that it did not make the job? Not for 408 and 499: those say that it took too long or was cancelled."""
-    code = getattr(error, "code", None)
+def where_listed(info: dict[str, Any]) -> str:
+    """Where the user can see whether the vendor has this run's job."""
+    if info["model"]["backend"] == "vertex":
+        return f"in the batch jobs of project {info.get('project')}"
+    return "in OpenAI's list of batches, where it is the job's \"run\""
+
+
+def upload_to_google(folder: Path, run: PreparedRun, client: VertexBatchClient, name: str) -> Callable[[], BatchJobSubmission]:
+    """Upload the request file; the songs are in the bucket already. Returns the function that makes the job."""
+    remote_path = f"{run.batch_folder}/{run.experiment['experiment_id']}/{folder.name}/{NATIVE_REQUESTS}"
+    client.upload_file(folder / NATIVE_REQUESTS, remote_path)
+    return lambda: client.submit_batch_job(
+        display_name=name,
+        model=f"publishers/google/models/{run.model.model_name}",
+        input_jsonl_uri=remote_path,
+        # Where Google writes the answers when we don't name a place: next to the request file.
+        output_uri_prefix=f"{remote_path.removesuffix('.jsonl')}/dest",
+    )
+
+
+def upload_to_openai(folder: Path, run: PreparedRun, client: OpenAIBatchClient, name: str) -> Callable[[], BatchJobSubmission]:
+    """Upload each song once, then the request file with their IDs in it. Returns the function that makes the job."""
+    checksums = audio_checksums(run.lines)
+    upload_ids: dict[str, str] = {}
+    for number, (path, sha256) in enumerate(checksums.items(), start=1):
+        upload_ids[path] = client.upload_audio(Path(run.audio_folder) / path, sha256)
+        if number % 25 == 0 or number == len(checksums):
+            print(f"Uploaded {number} of {len(checksums)} songs", flush=True)
+    save_json(upload_ids, folder / UPLOAD_IDS)
+    requests = [format_request(line, run.model, run.audio_folder, upload_ids=upload_ids) for line in run.lines]
+    input_file_id = client.upload_requests(requests)
+    return lambda: client.submit_batch_job(name, input_file_id)
+
+
+def refused_by_vendor(error: BaseException) -> bool:
+    """Did Google or OpenAI answer that it did not make the job? Not for 408 and 499: those say that it took too long or was cancelled."""
+    code = getattr(error, "status_code", None) or getattr(error, "code", None)  # OpenAI's; Google's
     return isinstance(code, int) and 400 <= code < 500 and code not in (408, 499)
 
 
@@ -577,7 +622,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     model = ModelConfig(**info["model"])
     if model.backend != "qwen":
-        raise ValueError("Only Qwen runs can be resumed. For Gemini, use collect-results; for Music Flamingo, start a new run.")
+        raise ValueError("Only Qwen runs can be resumed. For Gemini and GPT, use collect-results; for Music Flamingo, start a new run.")
     if (folder / RAW_OUTPUT).exists():
         raise ValueError(f"{folder} is finished; there is nothing left to send.")
     if info["status"] == NOT_SENT:
@@ -648,13 +693,13 @@ def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) 
 
 
 def prepare_retry(
-    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_at_google: Sequence[str] = (),
+    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_received: Sequence[str] = (),
 ) -> PreparedRun:
     """The requests of a finished run that are not ok, ready for send_run. Writes and sends nothing.
 
     Everything comes from the run's own record: the settings, the audio folder and the bucket.
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
-    not_at_google: earlier retries that may have been sent, but that the user looked for and did not find at Google.
+    not_received: earlier retries that may have been sent, but that the user looked for and did not find at Google or OpenAI.
     """
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     if info.get("retry_of"):
@@ -662,14 +707,22 @@ def prepare_retry(
     unfinished = why_unfinished(folder, info)
     if unfinished:
         raise ValueError(f"Only a run that has ended can be retried. {run_id}: {unfinished}")
-    already_retried = check_earlier_retries(folder, lines, not_at_google)
-    not_ok = count_results(read_run(folder, info, lines))["requests_not_ok"]
+    already_retried = check_earlier_retries(folder, lines, not_received)
+    answers = read_run(folder, info, lines)
+    not_ok = count_results(answers)["requests_not_ok"]
     if not not_ok:
         raise ValueError(f"Every request of {run_id} is ok; there is nothing to retry.")
-    to_send = {label: [request_id for request_id in ids if request_id not in already_retried] for label, ids in not_ok.items()}
+    # OpenAI's rule is about the input, so the other trials of a blocked request are not sent again either.
+    blocked = {what_is_asked(line) for line in lines if answers.by_request[line["request_id"]].never_again}
+    never_again = {line["request_id"] for line in lines if what_is_asked(line) in blocked}
+    to_send = {label: [request_id for request_id in ids if request_id not in already_retried | never_again] for label, ids in not_ok.items()}
     retried = {label: len(ids) for label, ids in to_send.items() if ids}
     if not retried:
-        raise ValueError(f"Every request of {run_id} that is not ok was already retried. A request is retried once at most.")
+        raise ValueError(
+            f"Nothing of {run_id} can be retried: OpenAI blocked these songs with this prompt, and does not allow sending them again."
+            if never_again else
+            f"Every request of {run_id} that is not ok was already retried. A request is retried once at most.")
+    left_out = sum(request_id in never_again for ids in not_ok.values() for request_id in ids)
     lines = [line for line in lines if any(line["request_id"] in ids for ids in to_send.values())]
 
     model = ModelConfig(**info["model"])
@@ -684,11 +737,17 @@ def prepare_retry(
     return PreparedRun(
         experiment_folder=folder.parent.parent, experiment=experiment, model=model, audio_folder=audio_folder,
         audio_files_checked=len(checksums), batch_folder=batch_folder, lines=lines, native_requests=native_requests,
-        earlier_runs=[run_id], retry_of=run_id, retried=retried, not_at_google=tuple(not_at_google),
+        earlier_runs=[run_id], retry_of=run_id, retried=retried,
+        never_again=left_out, not_received=tuple(not_received),
     )
 
 
-def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_google: Sequence[str]) -> set[str]:
+def what_is_asked(line: dict[str, Any]) -> tuple[Any, str]:
+    """The song and the prompt, which are the same for every trial. Text-only songs have no audio, so not by its checksum."""
+    return line["file_id"], line["prompt_instance_id"]
+
+
+def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_received: Sequence[str]) -> set[str]:
     """The requests of this run that a stopped retry already answered. ValueError if another retry is not allowed."""
     answered: set[str] = set()
     uncertain = []
@@ -698,30 +757,31 @@ def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_goog
             continue
         if is_stopped_retry(retry, info):
             answered |= read_run(retry, info, lines).by_request.keys()
-        elif maybe_at_google(retry, info):
+        elif maybe_received(retry, info):
             uncertain.append((retry.name, info))
         else:
             raise ValueError(f"{folder.name} was already retried, in {retry.name} ({info['status']}). A request is retried once at most.")
-    to_look_for = [(name, info) for name, info in uncertain if name not in not_at_google]
+    to_look_for = [(name, info) for name, info in uncertain if name not in not_received]
     if to_look_for:
+        vendor = VENDORS[to_look_for[0][1]["model"]["backend"]]
         raise ValueError(
-            f"Google may have received an earlier retry of {folder.name}, although its sending did not end well. Look for\n"
+            f"{vendor} may have received an earlier retry of {folder.name}, although its sending did not end well. Look for\n"
             + "".join(f"  {info['experiment_id']}__{name}\n" for name, info in to_look_for)
-            + f"in the batch jobs of project {to_look_for[0][1].get('project')}. If one is there, it was the one retry. "
-            f"If none is, add this to the command:\n  --not-at-google {' '.join(name for name, _ in uncertain)}"
+            + f"{where_listed(to_look_for[0][1])}. If one is there, it was the one retry. "
+            f"If none is, add this to the command:\n  --not-received {' '.join(name for name, _ in uncertain)}"
         )
     return answered
 
 
-def maybe_at_google(retry: Path, info: dict[str, Any]) -> bool:
-    """Was this Gemini retry stopped before we knew whether Google has it?"""
-    return info["status"] == MAYBE_SENT or (
-        info["status"] == SENDING and info["model"]["backend"] == "vertex" and not qwen_api.in_use(retry))
+def maybe_received(retry: Path, info: dict[str, Any]) -> bool:
+    """Was this Gemini or GPT retry stopped before we knew whether the vendor has it?"""
+    return info["status"] in MAYBE_SENT.values() or (
+        info["status"] == SENDING and info["model"]["backend"] in VENDORS and not qwen_api.in_use(retry))
 
 
 def check_still_to_retry(run: PreparedRun) -> None:
     """Again, just before sending: another window may have sent the same retry while this one was checking the audio."""
-    answered = check_earlier_retries(run.experiment_folder / "runs" / run.retry_of, run.lines, run.not_at_google)
+    answered = check_earlier_retries(run.experiment_folder / "runs" / run.retry_of, run.lines, run.not_received)
     if answered:
         raise ValueError(f"Another retry of {run.retry_of} has answered some of these requests by now. Nothing was sent; use retry-run again.")
 
@@ -757,10 +817,10 @@ def save_run_output(folder: Path, output_text: str, status: str) -> str:
     with only_one_writer(folder.parent.parent):  # another run may be making the table, which adds to run_info.json
         save_json({
             **read_json(folder / RUN_INFO), "status": status, "collected_at": utc_now_iso(),
-            "models_served": sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
+            "models_served": sorted({name for name in map(model_served, responses) if name}),
         }, folder / RUN_INFO)
     return update_table(folder)
 
 
-def save_run_status(folder: Path, status: str) -> None:
-    save_json({**read_json(folder / RUN_INFO), "status": status}, folder / RUN_INFO)
+def save_run_status(folder: Path, status: str, **others: str) -> None:
+    save_json({**read_json(folder / RUN_INFO), "status": status, **others}, folder / RUN_INFO)

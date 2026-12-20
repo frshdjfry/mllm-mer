@@ -7,10 +7,10 @@ checked each time, so a mistake stops the program before anything is sent.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
 
@@ -18,6 +18,7 @@ MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
 # temperature, seed or answer length, stays at the vendor's default (docs/decisions.md, 2026-11-24).
 ALLOWED_SETTINGS = {
     "vertex": {"include_thoughts"},
+    "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
     "qwen": set(),
     "music-flamingo": set(),
 }
@@ -25,8 +26,9 @@ ALLOWED_SETTINGS = {
 REQUIRED_DEFAULTS = {"temperature", "top_p", "top_k", "thinking", "max_output_tokens", "system_prompt"}
 REQUIRED_FIELDS = {
     "backend", "model_name", "tested", "settings_sent", "thoughts_returned",
-    "documented_defaults", "limits", "sources", "checked",
+    "documented_defaults", "limits", "price", "sources", "checked",
 }
+PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}
 OPTIONAL_FIELDS = {"revision"}
 
 
@@ -43,6 +45,7 @@ class ModelConfig:
     limits: dict[str, Any]
     sources: list[str]
     checked: str
+    price: dict[str, Any] | str = field(default_factory=dict)  # empty for runs made before 2026-12-20
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -98,10 +101,23 @@ def check_entry(key: str, entry: Any) -> ModelConfig:
     sources = entry["sources"]
     require(isinstance(sources, list) and bool(sources) and all(str(s).startswith("https://") for s in sources),
             "sources must list at least one https:// page")
-    checked = str(entry["checked"])
-    try:
-        date.fromisoformat(checked)
-    except ValueError:
-        require(False, f"checked must be a date like 2026-12-18, not {checked!r}")
+    checked = as_date(entry["checked"], require)
 
-    return ModelConfig(key=key, **{**entry, "revision": entry.get("revision", ""), "checked": checked})
+    price = entry["price"]
+    if price != "none":
+        require(isinstance(price, dict) and set(price) == PRICE_FIELDS, f"price must be none, or have exactly {sorted(PRICE_FIELDS)}")
+        for name in ("input_text", "input_audio", "output"):
+            require(type(price[name]) in (int, float) and price[name] >= 0, f"price: {name} must be a number")
+        require(price["sent_as"] in ("batch", "standard"), "price: sent_as must be batch or standard")
+        require(str(price["source"]).startswith("https://"), "price: source must be an https:// page")
+        price = {**price, "checked": as_date(price["checked"], require)}
+
+    return ModelConfig(key=key, **{**entry, "revision": entry.get("revision", ""), "checked": checked, "price": price})
+
+
+def as_date(value: Any, require: Callable[[bool, str], None]) -> str:
+    try:
+        date.fromisoformat(str(value))
+    except ValueError:
+        require(False, f"checked must be a date like 2026-12-18, not {str(value)!r}")
+    return str(value)

@@ -46,7 +46,7 @@ def write_environment(path: Path) -> None:
 def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None) -> int:
     """Answer every request in a run folder. Returns the number of requests.
 
-    answer takes a conversation and returns text, finish_reason and output_tokens; the
+    answer takes a conversation and returns text, finish_reason, input_tokens and output_tokens; the
     default loads the model. Answers are added to raw_output.jsonl.partial as they come,
     and the file gets its final name once every request is answered.
     """
@@ -68,17 +68,16 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
         if answer is None:
             answer, environment = load_model(model["model_name"], model["revision"])
             info.update(environment)
+        info["model_loaded_at"] = utc_now_iso()  # from here until finished_at, the time went into answering
         with partial_path.open("w", encoding="utf-8") as handle:
             for number, request in enumerate(requests, start=1):
                 print(f"Request {number} of {len(requests)}: {request['custom_id']}", flush=True)
-                if request["temperature"] is not None:
-                    raise ValueError("A temperature was given, but run-experiment leaves every setting to the model.")
                 check_audio(request, checksums[request["custom_id"]])
                 result = answer(request["conversation"])
                 line = {"custom_id": request["custom_id"], "response": {
                     "candidates": [{"content": {"parts": [{"text": result["text"]}]}, "finishReason": result["finish_reason"]}],
                     "modelVersion": f"{model['model_name']}@{model['revision']}",
-                    "usageMetadata": {"output_tokens": result["output_tokens"]},
+                    "usageMetadata": {"input_tokens": result["input_tokens"], "output_tokens": result["output_tokens"]},
                 }}
                 handle.write(json.dumps(line) + "\n")
                 handle.flush()
@@ -123,6 +122,7 @@ def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]
         tokens = model.generate(**inputs)[:, inputs.input_ids.shape[1]:]
         return {
             "text": processor.batch_decode(tokens, skip_special_tokens=True)[0],
+            "input_tokens": int(inputs.input_ids.shape[1]),
             "output_tokens": int(tokens.shape[1]),
             # An answer that does not end with an end token was cut off at the length limit.
             "finish_reason": "STOP" if int(tokens[0, -1]) in end_tokens else "MAX_TOKENS",

@@ -7,6 +7,7 @@ to every model:
 | Model | Runs on | Names in `config/models.yaml` |
 |---|---|---|
 | Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
+| GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` (not run yet) |
 
@@ -18,7 +19,7 @@ Why things are as they are: `docs/decisions.md`. Every field of the request file
 1. **`build-requests`** makes an experiment: one request per song × prompt × trial. Sends nothing.
 2. **`run-experiment`** checks everything and shows what one model would receive. It sends
    only with `--send`. Run it once per model; every model gets the same requests.
-3. **`collect-results`** fetches the answers of Gemini and Slurm runs when they are ready.
+3. **`collect-results`** fetches the answers of Gemini, GPT and Slurm runs when they are ready.
    Qwen answers while the command runs, so there is nothing to collect.
 4. **`results.csv`** is made each time answers arrive: one table per experiment, for all models.
 5. **`retry-run`** sends the requests without a usable answer once more, if you want.
@@ -30,7 +31,7 @@ git clone https://github.com/frshdjfry/mllm-mer.git
 cd mllm-mer
 python -m venv .venv
 source .venv/bin/activate
-pip install google-genai google-cloud-storage PyYAML soundfile "openai>=1.52"
+pip install google-genai google-cloud-storage PyYAML soundfile "openai>=3.74.1"
 ```
 
 **Gemini.** Install the [gcloud CLI](https://docs.cloud.google.com/sdk/docs/install-sdk), enable
@@ -40,6 +41,9 @@ Vertex AI for your project, then:
 gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT="your-project-id"
 ```
+
+**GPT.** Copy `.env.example` to `.env` (gitignored) and fill in `OPENAI_API_KEY`. If your computer already
+sets `OPENAI_API_KEY`, that one is used instead.
 
 **Qwen.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
 `QWEN_BASE_URL`. Singapore and Beijing have different keys and addresses.
@@ -66,8 +70,8 @@ first request. Nothing is built if an audio file is missing or does not match it
 | `trials` | Optional: how often each prompt is asked about this song (default 1) |
 
 **For a text-only experiment,** give `--transcriptions` instead: a CSV with `file_id`,
-`transcription` and optionally `trials` ([example](examples/transcriptions.csv)). Gemini and
-Qwen only.
+`transcription` and optionally `trials` ([example](examples/transcriptions.csv)). Not for
+Music Flamingo.
 
 **The prompt spec** is a YAML file: one fixed question ([example](examples/simple_prompt.yaml)),
 or a template asked once per value ([example](examples/templated_emotion_prompt.yaml)).
@@ -91,16 +95,29 @@ This checks and shows, and sends nothing. Add `--send` to send it. `--audio-fold
 | Model | `--audio-folder` | Also needed |
 |---|---|---|
 | Gemini | `gs://bucket/folder`, a copy of the folder the experiment was built from | The original folder, on the same computer: the bucket's files are checked against it. Without audio: `--batch-folder gs://...` |
+| GPT | a local folder; wav, mp3, m4a or ogg, each file up to 100 MB | |
 | Qwen | a local folder; each file under 10 MB once encoded | |
 | Music Flamingo | a local folder on the computer with the GPU | `--machine-config` |
 
 **A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
-for Music Flamingo, 3 hours for Qwen, 8.4 hours for Gemini.
+for Music Flamingo and GPT, 3 hours for Qwen, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
-defaults, listed with their sources in `config/models.yaml`. The one exception: Gemini is
-asked for a summary of its reasoning. There is no seed option, because seeds did not make
+defaults, listed with their sources in `config/models.yaml`. The exceptions do not change how a model
+answers: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
+the answers for later use and not to cache the requests, which would cost extra. There is no seed option, because seeds did not make
 answers repeatable; use `trials` to measure how much they vary.
+
+### What happens to the songs in a GPT run
+
+- With `--send`, each song is uploaded to OpenAI once, under part of its checksum instead of its name.
+  OpenAI deletes the songs after two days. Check first that you may share them with OpenAI.
+- All requests go in one batch job, which takes 24 hours at most. Requests that OpenAI did not get to in
+  time are `missing`, and `retry-run` can send them again.
+- **Long songs:** OpenAI accepts 64 MB of audio per request after decoding. Uncompressed CD quality reaches
+  that after about 6 minutes. The code does not check this; such a request would come back as `error`.
+- **If OpenAI rejects the whole request file,** it says so only after the job was made. `collect-results`
+  then shows the reason. No song was processed, so fix the problem and send it again: `run-experiment`, or `retry-run` if it was a retry.
 
 ### If a Qwen run stops
 
@@ -141,7 +158,7 @@ python cli.py collect-results
 ```
 
 Run it again later if a job is not finished yet. It needs no experiment name: it looks at every
-job that was sent and not collected.
+job that was sent and not collected. OpenAI deletes GPT's answers after 30 days, so collect them before that.
 
 ## 4. Read the results
 
@@ -153,7 +170,7 @@ request whose answer was lost. Look at `result` first:
 | `ok` | Every field in the prompt spec was answered, with the right type |
 | `incomplete` | A field is missing or has the wrong type |
 | `empty` | No text, `[]` or `{}` |
-| `refused` | The vendor blocked it because of its content |
+| `refused` | The vendor blocked it because of its content, or the model declined to answer |
 | `cut_off` | The model reached its length limit |
 | `error`, `missing` | The vendor reported an error, or nothing came back |
 | `unexpected` | Anything else, e.g. text around the JSON: look at `raw_answer` |
@@ -175,16 +192,17 @@ python cli.py retry-run --experiment <name> --run <run name>
 ```
 
 This shows which requests of a finished run are not `ok`, and sends nothing. Add `--send` to send
-them once more, with the same audio, prompt and settings. For Gemini and Slurm, then run
+them once more, with the same audio, prompt and settings. For Gemini, GPT and Slurm, then run
 `collect-results` again.
 
 - **Once at most,** and never because of a rating's value.
 - **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
   how the first one failed (`first_failure`). Count failure rates from `first_failure`.
 - **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
-- **If a Gemini retry loses the connection or is killed while it is being sent,** Google may still have
+- **What OpenAI's own checks blocked is never sent again,** because OpenAI does not allow it.
+- **If a Gemini or GPT retry loses the connection or is killed while it is being sent,** the vendor may still have
   it. The next `retry-run` then says which job to look for. If it is not there, add
-  `--not-at-google <run>`. If it is, its answers are in the bucket; no command collects them yet.
+  `--not-received <run>`. If it is, no command collects its answers yet.
 - **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
 - **Music Flamingo** does not answer at random by default, so it will probably answer the same.
@@ -199,7 +217,8 @@ outputs/experiments/<experiment>/
 ├── results.csv              the answers of every run, made from the files below
 └── runs/<model>__<time>/    one folder per run; a retry has its own, marked with retry_of
     ├── run_info.json        model, settings, audio folder, checks, job, dates, count of each label
-    ├── native_requests.jsonl  exactly what was sent (Qwen: with the audio named, not included)
+    ├── native_requests.jsonl  exactly what was sent (Qwen, GPT: with the audio named, not included)
+    ├── upload_ids.json      GPT only: the ID that OpenAI gave each song
     ├── raw_output.jsonl     the answers as returned
     ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
     └── machine_info.json    Music Flamingo only: GPU and software
@@ -217,7 +236,7 @@ outputs/registry/experiments_registry.csv    every job sent
 | `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
 | `formatters.py` | Turn a request into each model's own format |
 | `run_experiment.py` | Check, send, resume, retry and record a run |
-| `vertex_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
+| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
 | `collect.py`, `registry.py` | Fetch answers, list the jobs |
 | `answers.py`, `results_table.py` | Read and label each answer; make `results.csv` |
 | `experiment_files.py`, `schemas.py` | The files of an experiment, and their columns |

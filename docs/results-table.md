@@ -23,8 +23,8 @@ Each row has one label: the first in this list that fits.
 | `result` | Meaning |
 |---|---|
 | `missing` | Nothing came back for this request, e.g. because the job expired. |
-| `refused` | The vendor blocked it because of its content. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
-| `error` | The vendor reported any other error, or the answer broke off on the way. |
+| `refused` | The vendor blocked it because of its content, or GPT declined to answer. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
+| `error` | The vendor reported any other error, or the answer broke off on the way. Also GPT's `invalid_prompt`, which can be a block or a mistake in the request: read `note`. |
 | `ok` | The answer has every field listed in the prompt file, each of the type given there. |
 | `cut_off` | The model reached its length limit, and the answer is not `ok`. |
 | `empty` | No text (reasoning alone is not an answer), `[]` or `{}`. |
@@ -62,6 +62,7 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 | `requests_not_ok` | The request IDs of every label except `ok`. |
 | `requests_answered_twice` | The requests that got two answers. |
 | `answers_to_no_request` | IDs of answers that belong to no request of ours. This should be empty. |
+| `tokens` | The input, output and reasoning tokens of the whole run, and how many answers had a count. Use these for what a run took, not the sum of a column in `results.csv`: that shows one attempt per request. A retry has its own total. |
 
 ## `repairs`: what was taken off before reading
 
@@ -103,11 +104,11 @@ The same two repairs for every model. They change the wrapping, never a value.
 | `note` | See above. |
 | `attempt`, `first_failure`, `retry_run_id` | See "Retries". |
 | `finish_reason` | Why the model stopped, in the vendor's own word. |
-| `input_tokens`, `output_tokens`, `reasoning_tokens` | As counted by the vendor. `output_tokens` is without the reasoning, for every model. Empty if not reported. |
+| `input_tokens`, `output_tokens`, `reasoning_tokens` | As counted by the vendor. `output_tokens` is without the reasoning, for every model. Empty if not reported. GPT counts audio double in `input_tokens`, because that is how it is charged. |
 | one column per field in the prompt file, e.g. `wonder` | The value as the model gave it. Empty if the answer does not have it. |
 | `extra_fields` | Fields the prompt file does not list, as JSON. A field with the name of one of our own columns also goes here. |
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
-| `reasoning` | Qwen: its reasoning. Gemini: a summary of it. Can quote lyrics: **remove this column before sharing the table.** |
+| `reasoning` | Qwen: its reasoning. Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
 Field names must match exactly: `joyful activation` is not `joyful_activation`. It goes to
 `extra_fields`, and the row is `incomplete`.
@@ -121,6 +122,10 @@ the first run. A first answer that is `ok` is never replaced.
 
 A Music Flamingo retry that stopped part-way cannot be continued. The answers it gave are used, and
 `retry-run` sends only the others again. So one run can have two retries, but never two for one request.
+
+GPT requests that OpenAI's own checks blocked are never sent again, because OpenAI does not allow it.
+They stay `refused`, or `error` if the code was `invalid_prompt`. The other trials of the same song and
+prompt are not sent again either.
 
 | Column | Meaning |
 |---|---|
