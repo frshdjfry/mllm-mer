@@ -11,8 +11,10 @@ The API key and endpoint come from the environment or a `.env` file in this fold
     DASHSCOPE_API_KEY=...
     QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1
 
-A request the API rejects (HTTP 400/422, e.g. content inspection) is logged in
-rejected_requests.jsonl and the run goes on.
+When a request fails (docs/decisions.md, 2026-12-20):
+1. It is noted in rejected_requests.jsonl, whatever the reason, and the run goes on.
+2. Five failed requests in a row stop the run.
+3. Only if there was no reply at all do we wait a few seconds and ask again first.
 """
 
 from __future__ import annotations
@@ -33,8 +35,9 @@ ENV_FILE = REPO_DIR / ".env"
 OUTPUT_FILENAME = "raw_output.jsonl"
 REJECTED_FILENAME = "rejected_requests.jsonl"
 STOPPED = "JOB_STATE_STOPPED"  # stopped part-way; resumable
-# Retries for rate limits and server errors (Qwen3.5-Omni-Plus allows 60 requests per minute).
+# How often a request is sent before it counts as failed, if there is no reply at all.
 MAX_ATTEMPTS = 5
+MAX_FAILURES_IN_A_ROW = 5
 
 # (chat-completions keyword arguments) -> one streamed response, as a dict (see collect_stream)
 CallFn = Callable[[dict[str, Any]], dict[str, Any]]
@@ -157,17 +160,16 @@ def collect_stream(chunks) -> dict[str, Any]:
     return result
 
 
-def is_retryable(error: BaseException) -> bool:
+class TooManyFailures(Exception):
+    """Several requests in a row failed, which points to the account or the connection, not to the songs."""
+
+
+def no_reply(error: BaseException) -> bool:
+    """Was the request not handled at all? Too many requests (429), a server error, or no connection."""
     status = getattr(error, "status_code", None)
     if status is not None:
         return status == 429 or status >= 500
-    return type(error).__name__ in {"APIConnectionError", "APITimeoutError", "IncompleteAnswer"}
-
-
-# Alibaba's content inspection refuses one song, with HTTP 400 or in the middle of an answer (then the
-# SDK raises a plain APIError without a status code). HTTP 400 alone is not enough: account and settings
-# problems give it too, and those would be the same for every song.
-CONTENT_INSPECTION_MARKS = ("inappropriate content", "data_inspection_failed", "datainspectionfailed")
+    return type(error).__name__ in {"APIConnectionError", "APITimeoutError"}
 
 
 def describe_error(error: BaseException) -> str:
@@ -176,16 +178,12 @@ def describe_error(error: BaseException) -> str:
     return message if not body or body in message else f"{message} - {body}"
 
 
-def is_rejection(error: BaseException) -> bool:
-    return any(mark in describe_error(error).lower() for mark in CONTENT_INSPECTION_MARKS)
-
-
 def call_with_retries(call: CallFn, kwargs: dict[str, Any], sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return call(kwargs)
-        except Exception as error:  # noqa: BLE001 - re-raised unless retryable
-            if attempt == MAX_ATTEMPTS or not is_retryable(error):
+        except Exception as error:  # noqa: BLE001 - raised again unless there was no reply
+            if attempt == MAX_ATTEMPTS or not no_reply(error):
                 raise
             (sleep or time.sleep)(min(60.0, 2.0 ** attempt))
     raise AssertionError("unreachable")
@@ -207,32 +205,35 @@ def answer_requests(
 
     kwargs_for gives the arguments of one request. info is the record of this attempt:
     it must have code_version, and is kept up to date, so it is right even if this stops.
-    Only a refusal by content inspection is logged and passed over; any other error stops the run.
+    A failed request is noted in rejected_path and passed over, until too many fail in a row.
+    A problem on our side, such as a changed audio file, comes from kwargs_for and stops the run at once.
     """
     commit = commit_label(info["code_version"])
     served: set[str] = set()
     usage_totals: dict[str, int] = {}
-    answered = rejected = 0
-    info["answered_this_attempt"] = info["rejected_this_attempt"] = 0
+    in_a_row = 0
+    info["answered_this_attempt"] = info["failed_this_attempt"] = 0
     with partial_path.open("a", encoding="utf-8") as handle:
         for custom_id in request_ids:
             info["stopped_at_request"] = custom_id  # removed below if nothing stops the run
             kwargs = kwargs_for(custom_id)
             try:
                 response = call_with_retries(call, kwargs, sleep=sleep)
-            except Exception as error:  # noqa: BLE001 - only per-request rejections are kept going
-                if not is_rejection(error):
-                    raise
-                rejected += 1
-                info["rejected_this_attempt"] = rejected
-                log_rejection(rejected_path, custom_id, error)
+            except Exception as error:  # noqa: BLE001 - one rule for every reason
+                log_failure(rejected_path, custom_id, error)
+                info["failed_this_attempt"] += 1
+                in_a_row += 1
+                if in_a_row == MAX_FAILURES_IN_A_ROW and custom_id != request_ids[-1]:
+                    raise TooManyFailures(
+                        f"{in_a_row} requests in a row failed, so the problem is probably the account or the connection. "
+                        f"Solve it before continuing. The last error: {describe_error(error)}") from error
                 continue
+            in_a_row = 0
             response["sent"] = sent_settings(kwargs)
             response["code_commit"] = commit
             handle.write(json.dumps(output_line(custom_id, response)) + "\n")
             handle.flush()
-            answered += 1
-            info["answered_this_attempt"] = answered
+            info["answered_this_attempt"] += 1
             served.add(response["model"])
             for key, value in response["usage"].items():
                 if isinstance(value, int):
@@ -260,18 +261,19 @@ def answered_ids(partial_path: Path) -> tuple[set[str], bool]:
     return ids, False
 
 
-def refused_ids(rejected_path: Path) -> set[str]:
-    """Requests refused earlier in this run. They are not sent again (docs/decisions.md, 2026-12-19)."""
+def failed_ids(rejected_path: Path) -> set[str]:
+    """Requests that failed earlier in this run. resume-run does not send them again (docs/decisions.md, 2026-12-20)."""
     if not rejected_path.is_file():
         return set()
     return {json.loads(line)["custom_id"] for line in rejected_path.read_text(encoding="utf-8").split("\n") if line.strip()}
 
 
-def log_rejection(path: Path, custom_id: str, error: BaseException) -> None:
+def log_failure(path: Path, custom_id: str, error: BaseException) -> None:
     with path.open("a", encoding="utf-8") as handle:
         record = {"custom_id": custom_id, "status_code": getattr(error, "status_code", None),
                   "error": hide_key(describe_error(error)), "at": utc_now_iso()}
         handle.write(json.dumps(record) + "\n")
+    print(f"  Failed: {record['error']}", file=sys.stderr)
 
 
 def in_use(folder: Path) -> bool:
@@ -310,8 +312,8 @@ class QwenApiClient:
         rejected = output_dir / REJECTED_FILENAME
         if rejected.is_file():
             count = sum(1 for line in rejected.read_text(encoding="utf-8").splitlines() if line.strip())
-            print(f"Warning: {count} requests in {output_dir.parent.name} were rejected by the API and have no "
-                  f"results row; see {rejected}", file=sys.stderr)
+            print(f"Warning: {count} requests in {output_dir.parent.name} got an error instead of an answer; "
+                  f"see {rejected}", file=sys.stderr)
         return (output_dir / OUTPUT_FILENAME).read_text(encoding="utf-8")
 
     def job_is_finished(self, status: str) -> bool:

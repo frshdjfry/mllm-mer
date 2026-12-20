@@ -7,6 +7,8 @@ Whole runs, and resuming them, are in test_run_experiment_qwen.py.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -20,6 +22,7 @@ sys.path.insert(0, str(REPO))
 
 import parser as result_parser  # noqa: E402
 import qwen_api  # noqa: E402
+from answers import read_failure  # noqa: E402
 
 SERVED = "qwen3.5-omni-plus-2026-03-15"  # a dated snapshot; Model Studio echoes the requested name
 FIXTURES = REPO / "tests" / "fixtures"
@@ -107,13 +110,21 @@ class QwenApiTest(unittest.TestCase):
         self.assertTrue(raw[2]["qwen"]["reasoning"])  # Flash thinks by default; Plus does not
         self.assertEqual(raw[1]["qwen"]["reasoning"], "")
 
-class ContentInspectionMidStreamTest(unittest.TestCase):
-    def test_mid_stream_content_inspection_counts_as_rejection(self):
-        class APIError(Exception):  # stands in for the SDK's plain APIError, which has no status code
-            pass
+class FailureTest(unittest.TestCase):
+    def test_only_a_request_without_any_reply_is_sent_again_at_once(self) -> None:
+        def error(name: str, status_code: int | None = None) -> Exception:
+            made = type(name, (Exception,), {})("x")
+            made.status_code = status_code
+            return made
 
-        self.assertTrue(qwen_api.is_rejection(APIError("Output data may contain inappropriate content.")))
-        self.assertFalse(qwen_api.is_rejection(APIError("Connection reset")))
+        for failure, again in ((error("RateLimitError", 429), True), (error("InternalServerError", 500), True),
+                               (error("APIConnectionError"), True), (error("APITimeoutError"), True),
+                               (error("BadRequestError", 400), False), (error("AuthenticationError", 401), False),
+                               (error("APIError"), False), (qwen_api.IncompleteAnswer("broke off"), False)):
+            call = mock.Mock(side_effect=failure)
+            with self.subTest(type(failure).__name__), self.assertRaises(type(failure)):
+                qwen_api.call_with_retries(call, {}, sleep=lambda seconds: None)
+            self.assertEqual(call.call_count, 5 if again else 1)
 
     def test_a_reason_the_error_message_leaves_out_is_still_found_and_logged(self):
         """In the runs of 2026-11-25 the message of a refusal was only "Error code: 400"; the reason is then in the body."""
@@ -125,13 +136,13 @@ class ContentInspectionMidStreamTest(unittest.TestCase):
                 self.body = body
 
         refusal = BadRequestError('data: {"error":{"code":"data_inspection_failed","message":"..."}}')
-        self.assertTrue(qwen_api.is_rejection(refusal))
-        self.assertFalse(qwen_api.is_rejection(BadRequestError('data: {"error":{"code":"Arrearage"}}')))
-        self.assertFalse(qwen_api.is_rejection(BadRequestError("")))
-        with tempfile.TemporaryDirectory() as folder:
-            log = Path(folder) / "rejected.jsonl"
-            qwen_api.log_rejection(log, "a", refusal)
-            self.assertIn("data_inspection_failed", json.loads(log.read_text())["error"])
+        for error, result in ((refusal, "refused"), (BadRequestError('data: {"error":{"code":"Arrearage"}}'), "error")):
+            with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
+                log = Path(folder) / "rejected.jsonl"
+                qwen_api.log_failure(log, "a", error)
+                record = json.loads(log.read_text())
+            self.assertIn(error.body, record["error"])
+            self.assertEqual(read_failure(record, others_answered=True).result, result)
 
 
 if __name__ == "__main__":

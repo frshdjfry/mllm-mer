@@ -6,8 +6,8 @@ and give the reason.
 
 ## 2026-12-20 — One results table per experiment, and one way to handle failed requests
 
-**Status:** decided, not in the code yet (output refactor). Every label and column:
-`docs/results-table.md`.
+**Status:** the table and the rules for failed requests are in the code; the retry is not yet
+(output refactor). Every label and column: `docs/results-table.md`.
 
 **Decision: the table.**
 - **One `results.csv` per experiment**, with the answers of all its model runs, and one row per
@@ -29,7 +29,9 @@ and give the reason.
 3. Only when there was no reply at all (rate limit, server error, lost connection) does the code
    wait a few seconds and ask again, up to five times in total, before noting a failure.
 
-A problem on our own side, such as an audio file that changed, still stops the run at once.
+An answer that breaks off part-way did get a reply, so rule 1 holds: it is noted as `error` and not
+asked again at once, as it was until now. A problem on our own side, such as an audio file that
+changed, still stops the run at once.
 
 **Decision: the retry.** The rule of 2026-12-19 covers every request that is not `ok`. It adds
 `incomplete`, `cut_off`, `error` and `missing` to refused, empty and unreadable answers. Still
@@ -49,8 +51,13 @@ once, unchanged, after the run, started on purpose, and never because of a ratin
   runs of November 2026, no two failures came in a row.
 - Without the wait in rule 3, a few seconds without a connection would fail five songs at once.
 
-**Limitation.** Music Flamingo does not sample at random by default, so its second answer will
-probably be the same as its first.
+**Limitations.**
+- Music Flamingo does not sample at random by default, so its second answer will probably be the
+  same as its first.
+- An account or connection problem uses up the first attempt of five requests each time, so solve
+  it before resuming. They are labelled `error`, which is reported apart from the model's failures.
+- If Qwen ever gave a bare "Error code: 400" for an account problem in the middle of a run, those
+  requests would be labelled `refused`. `note` says that no reason was given.
 
 ## 2026-12-19 — One retry when a request gets no usable answer
 
@@ -73,7 +80,7 @@ say which attempt they come from. Failure rates are reported from the first atte
 ## 2026-12-19 — What happens when a run goes wrong
 
 **Status:** in the code, after an independent review of pull request 7. The first three points
-will change with the output refactor: see 2026-12-20.
+were replaced by the rules and labels of 2026-12-20.
 
 - **Refused songs.** Only a refusal by Qwen's content inspection is logged and passed over.
   `resume-run` does not send it again (see the retry rule above). Any other error stops the

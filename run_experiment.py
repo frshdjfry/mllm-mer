@@ -382,7 +382,7 @@ def ask_qwen(
     folder: Path, lines: list[dict[str, Any]], model: ModelConfig, audio_folder: str, call: qwen_api.CallFn,
     registry_path: Path, experiment: dict[str, Any],
 ) -> None:
-    """Send every request of a run that has no answer yet and was not refused. For a new run, that is all of them.
+    """Send every request of a run that was not asked yet. For a new run, that is all of them.
 
     Each answer is saved as it arrives. If anything stops the run, including Ctrl-C, that
     is recorded in run_info.json and the registry, and RunStopped is raised.
@@ -392,11 +392,8 @@ def ask_qwen(
             raise ValueError(f"{folder} is finished; there is nothing left to send.")
         info = read_json(folder / RUN_INFO)
         answered, cut_off = qwen_api.answered_ids(folder / PARTIAL_OUTPUT)
-        done = answered | qwen_api.refused_ids(folder / REJECTED)
-        # A request that stopped an earlier attempt goes last, so it cannot keep the others from being answered.
-        stopped_at = {attempt.get("stopped_at_request") for attempt in info.get("attempts", [])}
-        waiting = {line["request_id"]: line for line in sorted(lines, key=lambda line: line["request_id"] in stopped_at)
-                   if line["request_id"] not in done}
+        done = answered | qwen_api.failed_ids(folder / REJECTED)
+        waiting = {line["request_id"]: line for line in lines if line["request_id"] not in done}
         attempt: dict[str, Any] = {
             "started_at": utc_now_iso(), "host": platform.node(), "python": sys.version.split()[0],
             "code_version": code_version(), "openai_sdk": openai_version(), "base_url": qwen_base_url(),
@@ -485,7 +482,7 @@ class PreparedResume:
     audio_folder: str
     lines: list[dict[str, Any]]
     answered: int
-    refused: int
+    failed: int
 
 
 def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path) -> PreparedResume:
@@ -516,7 +513,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     if checksums:
         check_local_copy(checksums, audio_folder, model)
     return PreparedResume(folder=folder, experiment=experiment, model=model, audio_folder=audio_folder, lines=lines,
-                          answered=count_answers(folder / PARTIAL_OUTPUT), refused=len(qwen_api.refused_ids(folder / REJECTED)))
+                          answered=count_answers(folder / PARTIAL_OUTPUT), failed=len(qwen_api.failed_ids(folder / REJECTED)))
 
 
 def count_answers(partial_path: Path) -> int:
@@ -536,8 +533,8 @@ def describe_resume(run: PreparedResume) -> str:
         f"Run:        {run.folder}",
         f"Model:      {run.model.key}, with the settings the run started with",
         f"Answered:   {run.answered} of {len(run.lines)}; these are kept and not sent again",
-        f"Refused:    {run.refused} by Qwen's content inspection; these are not sent again",
-        f"To send:    {len(run.lines) - run.answered - run.refused}",
+        f"Failed:     {run.failed}; noted in {REJECTED}, and not sent again by resume-run",
+        f"To send:    {len(run.lines) - run.answered - run.failed}",
     ])
 
 

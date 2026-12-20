@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -50,7 +51,7 @@ class Refused(Exception):
 
 
 class SettingsError(Exception):
-    """Also HTTP 400, but about the account or the settings, so every request would get it."""
+    """Also HTTP 400, but without a reason, or about the account."""
 
     status_code = 400
 
@@ -113,7 +114,7 @@ class QwenRunTest(unittest.TestCase):
 
     def stop_after(self, answers: int) -> None:
         with self.assertRaises(RunStopped):
-            self.send(FakeQwen({answers + 1: RuntimeError("connection dropped")}))
+            self.send(FakeQwen({answers + 1: KeyboardInterrupt()}))
 
     def resume(self, fake: FakeQwen) -> Path:
         return resume_run(prepare_resume(EXPERIMENT, RUN, self.root), fake, self.registry)
@@ -191,12 +192,12 @@ class QwenRunTest(unittest.TestCase):
         self.assert_complete()
         attempts = self.info()["attempts"]
         self.assertEqual([attempt["answered_this_attempt"] for attempt in attempts], [3, 1])
-        self.assertIn("connection dropped", attempts[0]["error"])
+        self.assertIn("KeyboardInterrupt", attempts[0]["error"])
 
     def test_it_can_stop_more_than_once(self) -> None:
         self.stop_after(1)
         with self.assertRaises(RunStopped):
-            self.resume(FakeQwen({2: RuntimeError("again")}))
+            self.resume(FakeQwen({2: KeyboardInterrupt()}))
         self.resume(FakeQwen())
         self.assert_complete()
         self.assertEqual([attempt["answered_this_attempt"] for attempt in self.info()["attempts"]], [1, 1, 2])
@@ -264,50 +265,69 @@ class QwenRunTest(unittest.TestCase):
         self.resume(second)  # free again
         self.assert_complete()
 
-    # --- requests Qwen refuses -------------------------------------------------
+    # --- requests that fail ----------------------------------------------------
 
-    def test_one_refused_request_does_not_stop_the_run(self) -> None:
-        self.send(FakeQwen({2: Refused()}))
-        self.assertEqual(sorted(self.answers()), [request_id for request_id in REQUESTS if request_id != "a__test_v1__t2"])
-        self.assertEqual(self.info()["requests_not_ok"], {"refused": ["a__test_v1__t2"]})
-        self.assertIn("3 ok, 1 refused (a__test_v1__t2)", describe_result(self.run_folder))
-        self.assertEqual(json.loads((self.run_folder / "rejected_requests.jsonl").read_text())["custom_id"], "a__test_v1__t2")
+    def labels(self) -> dict[str, list[str]]:
+        return self.info()["requests_not_ok"]
 
-    def test_an_account_problem_stops_the_run_which_can_be_resumed(self) -> None:
-        fake = FakeQwen({number: SettingsError("overdue") for number in range(3, 5)})
-        with self.assertRaisesRegex(RunStopped, "(?s)overdue.*2 of 4 answers"):
+    def many_songs(self, trials: int) -> list[str]:
+        """The same experiment, with more requests. Returns their IDs in order."""
+        shutil.rmtree(self.experiment)
+        table = (self.tmp / "songs.csv").read_text().replace(",2\n", f",{trials}\n")
+        (self.tmp / "songs.csv").write_text(table)
+        build_experiment("example", self.tmp / "prompt.yaml", self.root, audio_list=self.tmp / "songs.csv", audio_folder=self.audio, now=NOW)
+        return [json.loads(line)["request_id"] for line in (self.experiment / "requests.jsonl").read_text().splitlines()]
+
+    def test_one_failed_request_never_stops_the_run(self) -> None:
+        for error, label in ((Refused(), "refused"), (SettingsError("Error code: 400"), "refused"), (SettingsError("overdue"), "error"),
+                             (RuntimeError("connection dropped"), "error"), (qwen_api.IncompleteAnswer("broke off"), "error")):
+            with self.subTest(str(error)):
+                self.setUp()
+                fake = FakeQwen({2: error})
+                self.send(fake)
+                self.assertEqual(len(fake.calls), 4)  # not asked again
+                self.assertEqual(sorted(self.answers()), [request_id for request_id in REQUESTS if request_id != "a__test_v1__t2"])
+                self.assertEqual(self.labels(), {label: ["a__test_v1__t2"]})
+                self.assertIn(f"3 ok, 1 {label} (a__test_v1__t2)", describe_result(self.run_folder))
+                self.assertIn(f"Failed: {error}", self.messages.getvalue())
+                self.assertEqual(read_registry(self.registry)[0].status, "JOB_STATE_SUCCEEDED")
+
+    def test_five_failures_in_a_row_stop_the_run_and_resuming_asks_the_rest(self) -> None:
+        requests = self.many_songs(trials=4)  # 8 requests
+        fake = FakeQwen({number: SettingsError("overdue") for number in range(2, 9)})
+        with self.assertRaisesRegex(RunStopped, "(?s)5 requests in a row failed.*overdue.*1 of 8 answers.*resume-run"):
             self.send(fake)
-        self.assertEqual(len(fake.calls), 3)
-        self.assertFalse((self.run_folder / "rejected_requests.jsonl").exists())
-        self.resume(FakeQwen())
-        self.assert_complete()
-
-    def test_a_refused_request_is_not_sent_again_when_resuming(self) -> None:
-        with self.assertRaises(RunStopped):
-            self.send(FakeQwen({1: Refused(), 2: Refused(), 3: RuntimeError("connection dropped")}))
+        self.assertEqual(len(fake.calls), 6)
+        self.assertEqual(self.info()["status"], "JOB_STATE_STOPPED")
+        self.assertFalse((self.experiment / "results.csv").exists())
         run = prepare_resume(EXPERIMENT, RUN, self.root)
-        self.assertRegex(run_experiment.describe_resume(run), r"(?s)Refused: +2.*To send: +2")
-        second = FakeQwen()
-        self.resume(second)
-        self.assertEqual(len(second.calls), 2)
-        self.assertEqual(set(self.answers()), {"b__test_v1__t1", "b__test_v1__t2"})
+        self.assertRegex(run_experiment.describe_resume(run), r"(?s)Failed: +5.*To send: +2")
+        self.resume(FakeQwen())
+        self.assertEqual((self.info()["results"], self.labels()), ({"ok": 3, "error": 5}, {"error": requests[1:6]}))
 
-    def test_a_request_that_stops_the_run_does_not_block_the_others(self) -> None:
-        self.stop_after(0)
-        with self.assertRaisesRegex(RunStopped, "3 of 4 answers"):
-            self.resume(FakeQwen({4: SettingsError("this file cannot be read")}))
-        self.assertEqual(self.info()["attempts"][1]["stopped_at_request"], REQUESTS[0])
+    def test_failures_with_an_answer_in_between_do_not_stop_the_run(self) -> None:
+        self.many_songs(trials=5)  # 10 requests
+        self.send(FakeQwen({number: SettingsError("Error code: 400") for number in (1, 2, 3, 4, 6, 7, 8, 9)}))
+        self.assertEqual(self.info()["results"], {"ok": 2, "refused": 8})
 
-    def test_an_answer_that_breaks_off_is_asked_for_again(self) -> None:
-        class BrokenOff(FakeQwen):
-            def __call__(self, kwargs: dict) -> dict:
-                response = super().__call__(kwargs)
-                return qwen_api.collect_stream([]) if len(self.calls) == 2 else response
+    def test_a_run_whose_last_requests_fail_is_finished(self) -> None:
+        self.many_songs(trials=3)  # 6 requests
+        self.send(FakeQwen({number: SettingsError("overdue") for number in range(2, 7)}))
+        self.assertEqual(self.info()["results"], {"ok": 1, "error": 5})
 
-        fake = BrokenOff()
-        with mock.patch.object(qwen_api.time, "sleep"):
+    def test_a_run_in_which_everything_fails_is_an_error_not_a_refusal(self) -> None:
+        self.send(FakeQwen({number: SettingsError("Error code: 400") for number in range(1, 5)}))
+        self.assertEqual(self.labels(), {"error": REQUESTS})
+
+    def test_without_any_reply_the_request_is_sent_again_first(self) -> None:
+        class RateLimit(Exception):
+            status_code = 429
+
+        fake = FakeQwen({2: RateLimit("slow down"), 3: RateLimit("slow down")})
+        with mock.patch.object(qwen_api.time, "sleep") as wait:
             self.send(fake)
-        self.assertEqual(len(fake.calls), 5)
+        self.assertEqual((len(fake.calls), wait.call_count), (6, 2))
+        self.assertFalse((self.run_folder / "rejected_requests.jsonl").exists())
         self.assert_complete()
 
     def test_an_answer_cut_off_before_any_text_is_not_ok(self) -> None:
@@ -323,9 +343,11 @@ class QwenRunTest(unittest.TestCase):
     def test_the_key_is_never_saved(self) -> None:
         with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": " sk-secret123\n", "QWEN_BASE_URL": "https://example.invalid"}):
             self.assertEqual(qwen_api.api_settings()[0], "sk-secret123")
+            self.many_songs(trials=3)
             with self.assertRaises(RunStopped) as stopped:
-                self.send(FakeQwen({1: RuntimeError("Illegal header value b'Bearer sk-secret123'")}))
+                self.send(FakeQwen({number: RuntimeError("Illegal header value b'Bearer sk-secret123'") for number in range(1, 6)}))
         self.assertNotIn("sk-secret123", str(stopped.exception))
+        self.assertNotIn("sk-secret123", self.messages.getvalue())
         for path in self.run_folder.iterdir():
             self.assertNotIn("sk-secret123", path.read_text(), path.name)
         two_words = {"DASHSCOPE_API_KEY": "sk-one sk-two", "QWEN_BASE_URL": "https://example.invalid"}
@@ -392,7 +414,7 @@ class QwenRunTest(unittest.TestCase):
 
     def test_commands(self) -> None:
         run = ("run-experiment", "--model", MODEL, "--audio-folder", str(self.audio))
-        fake = FakeQwen({3: RuntimeError("connection dropped")})
+        fake = FakeQwen({3: KeyboardInterrupt()})
         self.assertIn("Nothing was sent. Add --send to send it.", self.run_cli(fake, *run))
         self.assertEqual(fake.calls, [])
         with self.assertRaisesRegex(SystemExit, "2 of 4 answers are saved"):
@@ -408,7 +430,7 @@ class QwenRunTest(unittest.TestCase):
 
     def test_the_resume_command_includes_folders_that_are_not_the_usual_ones(self) -> None:
         with self.assertRaisesRegex(RunStopped, rf"--artifacts-root {self.root.resolve()} --registry-path {self.registry.resolve()}"):
-            self.send(FakeQwen({1: RuntimeError("connection dropped")}))
+            self.send(FakeQwen({1: KeyboardInterrupt()}))
 
     def test_a_missing_openai_package_is_explained(self) -> None:
         with mock.patch.object(cli.qwen_api, "api_settings", return_value=("key", "https://example.invalid")), \

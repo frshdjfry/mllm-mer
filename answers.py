@@ -18,13 +18,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from qwen_api import CONTENT_INSPECTION_MARKS
-
 # Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
 # 2.17.0. Qwen: finish_reason in the openai package 3.74.1. Music Flamingo: music_flamingo.py.
 REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
 LENGTH_REASONS = {"MAX_TOKENS", "length"}
 USUAL_REASONS = {"STOP", "stop"}
+
+# How Qwen says that its content inspection refused a song, before or in the middle of an answer.
+CONTENT_INSPECTION_MARKS = ("inappropriate content", "data_inspection_failed", "datainspectionfailed")
 
 # The whole answer inside one code block: ```json, the answer, ```
 CODE_BLOCK = re.compile(r"```\w*[ \t]*\n(.*)\n[ \t]*```", re.DOTALL)
