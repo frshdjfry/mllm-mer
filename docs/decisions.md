@@ -170,8 +170,8 @@ Music Flamingo has only been tested with fakes; its first real run is C17.
   bucket, as before. Without audio there is no bucket to use, so a text-only run
   names one with `--batch-folder`.
 - `collect-results` finds a run's folder by the job ID in `run_info.json`, and
-  saves the raw answers there. The job list keeps its columns. These runs have
-  no results table until the output refactor (D19-D21).
+  saves the raw answers there. The job list keeps its columns. Their
+  results table came with the output refactor: see 2026-12-20.
 - A Qwen run that stops is continued with `resume-run`. It keeps the answers it
   has, and uses the model settings and audio folder saved in `run_info.json`. If
   the code would now write the requests differently, it refuses: one run never
@@ -378,7 +378,7 @@ names.
 
 ## 2026-11-24 — Closed (API) models run at their vendor's default decoding settings
 
-**Status:** agreed, not yet in the code.
+**Status:** in the code since 2026-12-18.
 
 **Decision.** For closed models served through a vendor API (Gemini, Qwen Omni,
 and any added later), mllm-mer sends no decoding settings. It omits
