@@ -19,10 +19,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
-# 2.17.0. Qwen: finish_reason in the openai package 3.74.1. Music Flamingo: music_flamingo.py.
+# 2.17.0. Qwen: finish_reason in the openai package 3.74.1. GPT: IncompleteDetails in the same package,
+# or "completed". Music Flamingo: music_flamingo.py.
 REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
-LENGTH_REASONS = {"MAX_TOKENS", "length"}
-USUAL_REASONS = {"STOP", "stop"}
+LENGTH_REASONS = {"MAX_TOKENS", "length", "max_output_tokens"}
+USUAL_REASONS = {"STOP", "stop", "completed"}
+
+# The error codes with which OpenAI blocks a request because of its content (ResponseError in the openai package).
+# Not "invalid_prompt": that can also be a mistake in the request, so it stays an error, and a person reads the message.
+GPT_POLICY_CODES = {"bio_policy", "misalignment_policy_violation"}
 
 # How Qwen says that its content inspection refused a song, before or in the middle of an answer.
 CONTENT_INSPECTION_MARKS = ("inappropriate content", "data_inspection_failed", "datainspectionfailed")
@@ -51,32 +56,70 @@ class Answer:
 
 def read_answer(line: dict[str, Any], response_schema: dict[str, Any]) -> Answer:
     """One line of raw_output.jsonl, from any model. response_schema: the prompt file's fields and their types."""
-    response = line.get("response") or {}
-    candidate = (response.get("candidates") or [{}])[0]
-    parts = (candidate.get("content") or {}).get("parts") or []
-    text = "".join(part.get("text") or "" for part in parts if not part.get("thought"))
-    thoughts = "\n".join(part.get("text") or "" for part in parts if part.get("thought"))  # Gemini
-    finish_reason = candidate.get("finishReason") or ""
-    about = {
-        "raw_answer": text,
-        "reasoning": (line.get("qwen") or {}).get("reasoning") or thoughts,
-        "finish_reason": finish_reason,
-        "model_served": response.get("modelVersion") or "",
-        **count_tokens(response.get("usageMetadata") or {}),
-    }
-    if line.get("status"):  # Gemini puts the error of a failed request here; it is "" otherwise
-        return Answer("error", note=str(line["status"]), **about)
-    blocked = (response.get("promptFeedback") or {}).get("blockReason")  # Gemini refused the request itself
-    if blocked or finish_reason in REFUSED_REASONS:
-        return Answer("refused", note=f"Reason given: {blocked or finish_reason}", **about)
-
-    result, note, repairs, fields = label(text, finish_reason, response_schema)
+    is_gpt = "error" in line or "body" in (line.get("response") or {})
+    failure, about = read_gpt(line) if is_gpt else read_candidate(line)
+    if failure:
+        result, note = failure
+        return Answer(result, note=note, **about)
+    result, note, repairs, fields = label(about["raw_answer"], about["finish_reason"], response_schema)
     return Answer(
         result, note=note, repairs=repairs,
         values={name: value for name, value in fields.items() if name in response_schema},
         extra_fields={name: value for name, value in fields.items() if name not in response_schema},
         **about,
     )
+
+
+def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
+    """Gemini's layout, in which we also save Qwen's and Music Flamingo's answers.
+
+    Returns why there is no answer to read (label and note), or None, and the columns about the answer.
+    """
+    response = line.get("response") or {}
+    candidate = (response.get("candidates") or [{}])[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    thoughts = "\n".join(part.get("text") or "" for part in parts if part.get("thought"))  # Gemini
+    finish_reason = candidate.get("finishReason") or ""
+    about = {
+        "raw_answer": "".join(part.get("text") or "" for part in parts if not part.get("thought")),
+        "reasoning": (line.get("qwen") or {}).get("reasoning") or thoughts,
+        "finish_reason": finish_reason,
+        "model_served": response.get("modelVersion") or "",
+        **count_tokens(response.get("usageMetadata") or {}),
+    }
+    if line.get("status"):  # Gemini puts the error of a failed request here; it is "" otherwise
+        return ("error", str(line["status"])), about
+    blocked = (response.get("promptFeedback") or {}).get("blockReason")  # Gemini refused the request itself
+    if blocked or finish_reason in REFUSED_REASONS:
+        return ("refused", f"Reason given: {blocked or finish_reason}"), about
+    return None, about
+
+
+def read_gpt(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
+    """OpenAI's layout: a line of a batch's output file or of its error file. Returns the same as read_candidate."""
+    body = (line.get("response") or {}).get("body") or {}
+    output = body.get("output") or []
+    # The model may also comment while it works ("commentary"); only the final message is its answer.
+    content = [part for item in output if item.get("type") == "message" and item.get("phase") != "commentary"
+               for part in item.get("content") or []]
+    finish_reason = (body.get("incomplete_details") or {}).get("reason") or body.get("status") or ""
+    about = {
+        "raw_answer": "".join(part.get("text") or "" for part in content if part.get("type") == "output_text"),
+        "reasoning": "\n".join(part.get("text") or "" for item in output if item.get("type") == "reasoning"
+                               for part in item.get("summary") or []),
+        "finish_reason": finish_reason,
+        "model_served": body.get("model") or "",
+        **count_tokens(body.get("usage") or {}),
+    }
+    error = line.get("error") or body.get("error")  # the first if the request was not run, the second if it failed
+    if error:
+        code = error.get("code") or error.get("type") or "no code given"
+        note = f"{code}: {error.get('message') or 'no message given'}"
+        return ("missing" if code == "batch_expired" else "refused" if code in GPT_POLICY_CODES else "error", note), about
+    refusal = " ".join(part.get("refusal") or "" for part in content if part.get("type") == "refusal")
+    if refusal or finish_reason in REFUSED_REASONS:
+        return ("refused", f"Reason given: {refusal or finish_reason}"), about
+    return None, about
 
 
 def read_failure(record: dict[str, Any], others_answered: bool) -> Answer:
@@ -183,6 +226,10 @@ def count_tokens(usage: dict[str, Any]) -> dict[str, int | None]:
     if "completion_tokens" in usage:  # Qwen: its output count includes the reasoning
         reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage["completion_tokens"] - (reasoning or 0),
+                "reasoning_tokens": reasoning}
+    if "input_tokens" in usage:  # GPT: the same
+        reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+        return {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
     return {  # Gemini, or Music Flamingo, which only counts its output
         "input_tokens": usage.get("promptTokenCount"),
