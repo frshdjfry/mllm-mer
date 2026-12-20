@@ -3,8 +3,7 @@
 The table is made each time answers arrive: at the end of a Qwen run, and by `collect-results`.
 `python cli.py rebuild-results --experiment <experiment>` makes it again.
 
-**Status:** in the code, except everything about retries (output refactor). Why the rules are as
-they are: `docs/decisions.md`, 2026-12-20.
+Why the rules are as they are: `docs/decisions.md`, 2026-12-20.
 
 `outputs/experiments/<experiment>/results.csv` holds the answers of every model the experiment
 was sent to. It is made from the saved raw answers, which are only read. It can be made again at
@@ -117,7 +116,8 @@ Field names must match exactly: `joyful activation` is not `joyful_activation`. 
 
 A request that is not `ok` may be sent once more, unchanged, after the whole run has ended
 (`retry-run`). Never because of a rating's value. The retry is a run folder of its own, marked
-with the run it belongs to. It has no rows of its own: it fills in the rows of the first run.
+with the run it belongs to. It has no rows of its own: once it has ended, it fills in the rows of
+the first run. A first answer that is `ok` is never replaced.
 
 | Column | Meaning |
 |---|---|

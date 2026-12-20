@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import hashlib
 import io
 import json
@@ -31,12 +32,14 @@ from collect import run_collect_results, run_rebuild_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from registry import read_registry  # noqa: E402
 from results_table import describe_result  # noqa: E402
-from run_experiment import RunStopped, only_one_at_a_time, prepare_resume, prepare_run, resume_run, send_run  # noqa: E402
+from run_experiment import RunStopped, only_one_at_a_time, prepare_resume, prepare_retry, prepare_run, resume_run, send_run  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
 EXPERIMENT = "example__test_v1__20260102T0304"
 MODEL = "qwen3.8-omni-flash"
 RUN = f"{MODEL}__20260102T0304"
+LATER = datetime(2026, 1, 3, 3, 4, tzinfo=timezone.utc)
+RETRY = f"{MODEL}__20260103T0304"
 PROMPT = "prompt_id: test_v1\nkind: simple\nprompt_text: |\n  Rate joy from 0 to 100.\nresponse_schema:\n  joy: number\n"
 REQUESTS = [f"{song}__test_v1__t{trial}" for song in ("a", "b") for trial in (1, 2)]
 
@@ -337,6 +340,99 @@ class QwenRunTest(unittest.TestCase):
 
         self.send(Silent())
         self.assertEqual(self.info()["results"], {"ok": 0, "cut_off": 4})
+
+    # --- retrying --------------------------------------------------------------
+
+    def table(self) -> dict[str, dict[str, str]]:
+        with (self.experiment / "results.csv").open(encoding="utf-8", newline="") as handle:
+            return {row["request_id"]: row for row in csv.DictReader(handle)}
+
+    def prepare_retry(self, run: str = RUN):
+        return prepare_retry(EXPERIMENT, run, self.root)
+
+    def test_a_retry_sends_only_what_was_not_ok_and_exactly_the_same(self) -> None:
+        fake = FakeQwen({2: Refused(), 4: SettingsError("overdue")})
+        self.send(fake)
+        first_answers = (self.run_folder / "raw_output.jsonl").read_bytes()
+        run = self.prepare_retry()
+        self.assertRegex(run_experiment.describe_run(run), rf"(?s)Retry of: +{RUN}.*Requests: +2 \(only those that were not ok: 1 refused, 1 error")
+        self.assertEqual(len(list((self.experiment / "runs").iterdir())), 1)  # only looked
+        second = FakeQwen()
+        folder = send_run(run, second, self.registry, now=LATER)
+        self.assertEqual(second.calls, [fake.calls[1], fake.calls[3]])
+        info = json.loads((folder / "run_info.json").read_text())
+        self.assertEqual((info["retry_of"], info["requests"], info["results"]), (RUN, 2, {"ok": 2}))
+        self.assertEqual(info["model"], self.info()["model"])
+        self.assertEqual((self.run_folder / "raw_output.jsonl").read_bytes(), first_answers)
+        self.assertEqual([(row["run_id"], row["result"], row["attempt"], row["first_failure"], row["retry_run_id"]) for row in self.table().values()],
+                         [(RUN, "ok", "1", "", ""), (RUN, "ok", "2", "refused", folder.name)] + [(RUN, "ok", "1", "", ""), (RUN, "ok", "2", "error", folder.name)])
+
+    def test_a_request_is_retried_once_at_most(self) -> None:
+        self.send(FakeQwen({1: Refused()}))
+        folder = send_run(self.prepare_retry(), FakeQwen({1: Refused()}), self.registry, now=LATER)
+        with self.assertRaisesRegex(ValueError, f"already retried, in {folder.name}"):
+            self.prepare_retry()
+        with self.assertRaisesRegex(ValueError, "itself the retry"):
+            self.prepare_retry(folder.name)
+        self.assertIn("Retry: ", self.table()[REQUESTS[0]]["note"])
+
+    def test_when_there_is_nothing_to_retry_or_not_yet(self) -> None:
+        with self.assertRaisesRegex(ValueError, "No run at"):
+            self.prepare_retry()
+        self.stop_after(2)
+        with self.assertRaisesRegex(ValueError, "Only a run that has ended"):
+            self.prepare_retry()
+        self.resume(FakeQwen())
+        with self.assertRaisesRegex(ValueError, "Every request .* is ok"):
+            self.prepare_retry()
+
+    def test_a_retry_refuses_anything_that_changed(self) -> None:
+        self.send(FakeQwen({1: Refused()}))
+        original = run_experiment.format_request
+
+        def newer_code(line, model, audio_folder, include_audio=False):
+            native = original(line, model, audio_folder, include_audio)
+            native["chat_kwargs"]["temperature"] = 0
+            return native
+
+        with mock.patch.object(run_experiment, "format_request", newer_code), self.assertRaisesRegex(ValueError, "must not mix the two"):
+            self.prepare_retry()
+        (self.audio / "b.wav").write_bytes(b"other")
+        self.prepare_retry()  # song b was answered, so it is not part of the retry
+        (self.audio / "a.wav").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "a.wav: not the file"):
+            self.prepare_retry()
+
+    def test_a_retry_uses_the_settings_of_the_first_run(self) -> None:
+        self.send(FakeQwen({1: Refused()}))
+        changed = replace(run_experiment.load_model(MODEL), model_name="another-model")
+        with mock.patch.object(run_experiment, "load_model", return_value=changed):
+            self.assertEqual(self.prepare_retry().model.model_name, MODEL)
+
+    def test_a_stopped_retry_can_be_resumed(self) -> None:
+        self.send(FakeQwen({1: Refused(), 2: Refused(), 3: Refused()}))
+        with self.assertRaises(RunStopped):
+            send_run(self.prepare_retry(), FakeQwen({2: KeyboardInterrupt()}), self.registry, now=LATER)
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            self.prepare_retry()
+        self.assertEqual([row["attempt"] for row in self.table().values()], ["1"] * 4)
+        run = prepare_resume(EXPERIMENT, RETRY, self.root)
+        self.assertEqual((len(run.lines), run.answered), (3, 1))
+        second = FakeQwen()
+        resume_run(run, second, self.registry)
+        self.assertEqual(len(second.calls), 2)
+        self.assertEqual([row["attempt"] for row in self.table().values()], ["2", "2", "2", "1"])
+
+    def test_retry_command(self) -> None:
+        self.send(FakeQwen({1: Refused()}))
+        fake = FakeQwen()
+        self.assertIn("Nothing was sent.", self.run_cli(fake, "retry-run", "--run", RUN))
+        self.assertEqual(fake.calls, [])
+        self.assertRegex(self.run_cli(fake, "retry-run", "--run", RUN, "--send"), rf"Done\. .*\(retry of {RUN}\): 1 ok")
+        self.assertEqual(len(fake.calls), 1)
+        with self.assertRaisesRegex(SystemExit, "already retried"):
+            self.run_cli(fake, "retry-run", "--run", RUN, "--send")
+        self.assertEqual(len(fake.calls), 1)
 
     # --- things that go wrong on this computer -----------------------------------
 

@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -131,6 +132,61 @@ class ResultsTableTest(unittest.TestCase):
         made, messages = self.build()
         self.assertEqual(made, ["other"])
         self.assertRegex(messages, f"Could not make the table of {NAME}.*was changed after it was built")
+
+    # --- retries --------------------------------------------------------------------------
+
+    def retry(self, of: Path, lines: list[dict] | None, sent: list[str], **others) -> Path:
+        folder = self.run_of("m", lines, started="2026-01-03", **others)
+        info = json.loads((folder / "run_info.json").read_text())
+        (folder / "run_info.json").write_text(json.dumps({**info, "retry_of": of.name}))
+        (folder / "native_requests.jsonl").write_text("".join(json.dumps({"custom_id": request_id}) + "\n" for request_id in sent))
+        return folder
+
+    def shown(self) -> list[tuple]:
+        return [tuple(row[name] for name in ("result", "note", "attempt", "first_failure", "joy")) for row in self.table()]
+
+    def test_a_retry_fills_in_only_what_was_not_ok(self) -> None:
+        self.make()
+        first = self.run_of("m", [gemini(IDS[0], '{"joy": 1}'), gemini(IDS[1], "[]")])
+        retry = self.retry(first, [gemini(IDS[1], '{"joy": 2}'), gemini(IDS[2], "Sorry")], sent=IDS[1:])
+        self.assertEqual(self.shown(), [
+            ("ok", "", "1", "", "1"), ("ok", "", "2", "empty", "2"),
+            ("missing", "No answer came back; the run ended with JOB_STATE_SUCCEEDED. Retry: unexpected", "1", "missing", "")])
+        rows = self.table()
+        self.assertEqual([row["retry_run_id"] for row in rows], ["", retry.name, retry.name])
+        self.assertEqual({row["run_id"] for row in rows}, {first.name})
+        counts = [json.loads((folder / "run_info.json").read_text())["results"] for folder in (first, retry)]
+        self.assertEqual(counts, [{"ok": 1, "empty": 1, "missing": 1}, {"ok": 1, "unexpected": 1}])  # each run its own
+        self.assertIn(f"{retry.name} (retry of {first.name}): 1 ok, 1 unexpected", self.build()[1])
+
+    def test_a_good_first_answer_is_never_replaced(self) -> None:
+        self.make()
+        first = self.run_of("m", [gemini(request_id, '{"joy": 1}') for request_id in IDS])
+        self.retry(first, [gemini(request_id, '{"joy": 2}') for request_id in IDS], sent=IDS)
+        self.assertEqual(self.shown(), [("ok", "", "1", "", "1")] * 3)
+
+    def test_if_both_attempts_fail_the_row_describes_the_first(self) -> None:
+        self.make()
+        first = self.run_of("m", [gemini(IDS[0], '{"joy": "high"}'), gemini(IDS[1], '{"joy": 1}'), gemini(IDS[2], '{"joy": 1}')])
+        self.retry(first, None, sent=[IDS[0]], status="JOB_STATE_EXPIRED")
+        row = self.table()[0]
+        self.assertEqual((row["result"], row["joy"], row["raw_answer"]), ("incomplete", "high", '{"joy": "high"}'))
+        self.assertEqual(row["note"], 'wrong type: joy ("high"). Retry: missing')
+
+    def test_an_unfinished_retry_changes_nothing_yet(self) -> None:
+        self.make()
+        first = self.run_of("m", [gemini(IDS[0], "[]")])
+        before = self.table()
+        self.retry(first, None, sent=IDS, status="JOB_STATE_PENDING")
+        self.assertEqual(self.table(), before)
+        self.assertRegex(self.build()[1], "2026-01-03: LEFT OUT")
+
+    def test_a_retry_whose_first_run_is_gone_is_named(self) -> None:
+        self.make()
+        first = self.run_of("m", [])
+        self.retry(first, [gemini(IDS[0], '{"joy": 2}')], sent=IDS)
+        shutil.rmtree(first)
+        self.assertIn(f"is a retry of {first.name}, which is not in the table", self.build()[1])
 
     # --- columns and values -----------------------------------------------------------
 

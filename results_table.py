@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from answers import Answer, read_answer, read_failure
-from experiment_files import PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, read_json, save_json
+from experiment_files import PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, read_json, requests_sent, save_json
 from qwen_api import REJECTED_FILENAME
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
@@ -62,11 +62,12 @@ def describe_result(run_folder: Path) -> str:
     if "results" not in info:
         return (f"{run_folder.name}: not in the table yet. Its answers are saved in {run_folder}; "
                 "make the table with rebuild-results")
+    name = run_folder.name + (f" (retry of {info['retry_of']})" if info.get("retry_of") else "")
     counts = ", ".join(f"{count} {label}" + (f" ({first_few(info['requests_not_ok'][label])})" if label != "ok" else "")
                        for label, count in info["results"].items())
     ended = "" if info["status"] == "JOB_STATE_SUCCEEDED" else f". The job ended with {info['status']}"
     twice, unknown = info["requests_answered_twice"], info["answers_to_no_request"]
-    return (f"{run_folder.name}: {counts}{ended}"
+    return (f"{name}: {counts}{ended}"
             + (f"\n  WARNING: answered more than once: {first_few(twice)}" if twice else "")
             + (f"\n  WARNING: answers that belong to no request: {first_few(unknown)}" if unknown else ""))
 
@@ -82,8 +83,18 @@ def build_results_table(experiment_folder: Path) -> tuple[bool, str]:
     _, _, requests = load_experiment(experiment_folder.name, experiment_folder.parent)
     runs = [(path.parent, read_json(path)) for path in (experiment_folder / "runs").glob(f"*/{RUN_INFO}")]
     runs.sort(key=lambda run: (run[1]["started_at"], run[0].name))
-    ended = [(folder, info, read_run(folder, info, requests)) for folder, info in runs if not why_unfinished(folder, info)]
-    rows = [make_row(request, info, answers.by_request[request["request_id"]]) for _, info, answers in ended for request in requests]
+    ended = [(folder, info, read_run(folder, info, requests_sent(folder, info, requests)))
+             for folder, info in runs if not why_unfinished(folder, info)]
+    # A retry has no rows of its own: it fills in the rows of the run it belongs to.
+    retries = {info["retry_of"]: (info["run_id"], answers) for _, info, answers in ended if info.get("retry_of")}
+    rows = []
+    for _, info, answers in ended:
+        if not info.get("retry_of"):
+            retry_id, second_answers = retries.pop(info["run_id"], ("", None))
+            for request in requests:
+                first = answers.by_request[request["request_id"]]
+                second = second_answers.by_request.get(request["request_id"]) if second_answers else None
+                rows.append(make_row(request, info, first, second, retry_id))
     if rows:
         save_table(rows, requests, experiment_folder / RESULTS)
     for folder, info, answers in ended:
@@ -91,7 +102,9 @@ def build_results_table(experiment_folder: Path) -> tuple[bool, str]:
         if counted != info:
             save_json(counted, folder / RUN_INFO)
     first_line = f"{experiment_folder / RESULTS}: {len(rows)} rows" if rows else f"{experiment_folder.name}: no table, because no run has ended"
-    return bool(rows), "\n".join([first_line, *(f"  {describe_result(folder)}" for folder, _ in runs)])
+    alone = [f"  WARNING: {retry_id} is a retry of {run_id}, which is not in the table, so its answers are not either"
+             for run_id, (retry_id, _) in retries.items()]
+    return bool(rows), "\n".join([first_line, *(f"  {describe_result(folder)}" for folder, _ in runs), *alone])
 
 
 def count_results(answers: RunAnswers) -> dict[str, Any]:
@@ -153,7 +166,16 @@ def choose(answers: list[Answer]) -> Answer:
     return replace(chosen, note=f"{chosen.note}. {note}" if chosen.note else note)
 
 
-def make_row(request: dict[str, Any], info: dict[str, Any], answer: Answer) -> dict[str, Any]:
+def make_row(
+    request: dict[str, Any], info: dict[str, Any], first: Answer, second: Answer | None = None, retry_id: str = "",
+) -> dict[str, Any]:
+    """One row. second: the answer of the retry, if this request was sent again; used only if the first is not ok and it is."""
+    answer, attempt = first, 1
+    if second and first.result != "ok":
+        if second.result == "ok":
+            answer, attempt = second, 2
+        else:
+            answer = replace(first, note=f"{first.note.rstrip('.')}. Retry: {second.result}")
     audio = request["audio"] or {}
     ours = {
         "experiment_id": request["experiment_id"], "run_id": info["run_id"], "request_id": request["request_id"],
@@ -166,8 +188,8 @@ def make_row(request: dict[str, Any], info: dict[str, Any], answer: Answer) -> d
         "thinking": info["model"]["documented_defaults"]["thinking"],
         "submitted_at": info["job"]["submitted_at"],
         "result": answer.result, "repairs": answer.repairs, "note": answer.note,
-        # There is no retry-run yet, so every row is a first attempt.
-        "attempt": 1, "first_failure": "" if answer.result == "ok" else answer.result, "retry_run_id": "",
+        "attempt": attempt, "first_failure": "" if first.result == "ok" else first.result,
+        "retry_run_id": retry_id if second else "",
         "finish_reason": answer.finish_reason, "input_tokens": answer.input_tokens,
         "output_tokens": answer.output_tokens, "reasoning_tokens": answer.reasoning_tokens,
     }

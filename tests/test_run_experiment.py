@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -30,7 +30,7 @@ from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
 import results_table  # noqa: E402
 import run_experiment  # noqa: E402
-from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
+from run_experiment import RunStopped, prepare_retry, prepare_run, send_run  # noqa: E402
 from vertex_batch import VertexBatchClient  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
@@ -128,7 +128,7 @@ class RunExperimentTest(unittest.TestCase):
         self.assertFalse((self.folder / "runs").exists())
         self.assertFalse(self.registry.exists())
 
-    def answer(self, folder: Path, count: int = 2, lines: list[tuple[str, dict]] | None = None) -> str:
+    def answer(self, folder: Path, count: int = 2, lines: list[tuple[str, dict]] | None = None, job: str = "jobs/1") -> str:
         """Finish the job: Gemini writes its answers to the bucket. lines: request IDs, each with Gemini's candidate."""
         requests = [json.loads(line) for line in (folder / "native_requests.jsonl").read_text().splitlines()]
         text = "".join(json.dumps({"custom_id": request["custom_id"], "response": {
@@ -136,9 +136,9 @@ class RunExperimentTest(unittest.TestCase):
             for request in requests[:count])
         if lines is not None:
             text = "".join(json.dumps({"custom_id": name, "response": {"candidates": [candidate]}}) + "\n" for name, candidate in lines)
-        job = self.gemini.jobs["jobs/1"]
-        job.state.name = "JOB_STATE_SUCCEEDED"
-        self.storage.files[f"{job.dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"] = text.encode()
+        sent = self.gemini.jobs[job]
+        sent.state.name = "JOB_STATE_SUCCEEDED"
+        self.storage.files[f"{sent.dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"] = text.encode()
         return text
 
     def table(self) -> list[dict[str, str]]:
@@ -338,6 +338,31 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual((collected, (folder / "raw_output.jsonl").read_text()), ([EXPERIMENT], text))
         self.assertRegex(messages, "(?s)WARNING: the results table could not be made: OSError: disk full.*make the table with rebuild-results")
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
+
+    def test_a_gemini_retry_goes_to_the_same_bucket_and_fills_the_table(self) -> None:
+        a, b = "a__test_v1__t1", "b__test_v1__t1"
+        fine = {"content": {"parts": [{"text": '{"joy": 5}'}]}}
+        folder = self.send()
+        with self.assertRaisesRegex(ValueError, "Only a run that has ended"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        self.answer(folder, lines=[(a, fine), (b, {"finishReason": "SAFETY"})])
+        self.collect()
+        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        self.gemini.error = ConnectionError("lost")
+        with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()):
+            send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=1))
+        self.gemini.error = None
+        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)  # it was never sent, so this is still the first retry
+        retry = send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=2))
+        first, second = [self.storage.files[f"gemini-batch-runs/{EXPERIMENT}/{name}/native_requests.jsonl"].decode().splitlines()
+                         for name in (folder.name, retry.name)]
+        self.assertEqual(second, first[1:])
+        self.assertEqual([row["result"] for row in self.table()], ["ok", "refused"])
+        self.answer(retry, lines=[(b, fine)], job="jobs/2")
+        self.assertIn(f"(retry of {folder.name}): 1 ok", self.collect()[1])
+        self.assertEqual([(row["result"], row["attempt"], row["first_failure"]) for row in self.table()], [("ok", "1", ""), ("ok", "2", "refused")])
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
 
     def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
         folder = self.send()

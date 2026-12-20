@@ -13,10 +13,13 @@ from results_table import summarise_run
 from run_experiment import (
     DEFAULT_ARTIFACTS_ROOT,
     DEFAULT_REGISTRY_PATH,
+    PreparedRun,
     RunStopped,
     describe_resume,
     describe_run,
+    load_run,
     prepare_resume,
+    prepare_retry,
     prepare_run,
     resume_run,
     send_run,
@@ -71,6 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     resume_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
     resume_parser.add_argument("--send", action="store_true", help="Really send the rest. Without it, nothing is sent")
     add_shared_args(resume_parser)
+
+    retry_parser = subparsers.add_parser(
+        "retry-run",
+        help="Send the requests of a finished run that are not ok once more, unchanged. Sends only with --send.",
+    )
+    retry_parser.add_argument("--experiment", required=True, help="Experiment name")
+    retry_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
+    retry_parser.add_argument("--send", action="store_true", help="Really send them. Without it, nothing is sent")
+    add_shared_args(retry_parser)
 
     collect_parser = subparsers.add_parser("collect-results", help="Collect completed batch results.")
     add_shared_args(collect_parser)
@@ -127,19 +139,42 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             args.experiment, args.model, args.artifacts_root, client,
             audio_folder=args.audio_folder, batch_folder=args.batch_folder,
         )
-        print(describe_run(run))
-        if not args.send:
-            print("\nNothing was sent. Add --send to send it.")
-            return
-        if backend == "qwen" or (backend == "music-flamingo" and client.launcher == "local"):
-            print(f"\nDone. {summarise_run(send_run(run, client, Path(args.registry_path)))}")
-            return
-        folder = send_run(run, client, Path(args.registry_path), project=args.project, location=args.location)
+        show_and_send(run, client, args, project=args.project, location=args.location)
     except RunStopped as error:
         raise SystemExit(str(error)) from error
     except (ValueError, OSError) as error:
         raise SystemExit(f"Stopped: {error}") from error
-    print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
+
+
+def show_and_send(run: PreparedRun, client, args: argparse.Namespace, project: str, location: str) -> None:
+    """Show what would be sent. Send it only with --send."""
+    print(describe_run(run))
+    if not args.send:
+        print("\nNothing was sent. Add --send to send it.")
+        return
+    folder = send_run(run, client, Path(args.registry_path), project=project, location=location)
+    if run.model.backend == "qwen" or (run.model.backend == "music-flamingo" and client.launcher == "local"):
+        print(f"\nDone. {summarise_run(folder)}")
+    else:
+        print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
+
+
+def retry_command_line(args: argparse.Namespace) -> None:
+    try:
+        _, info, _, _ = load_run(args.experiment, args.run, args.artifacts_root)
+        project, location = info.get("project", ""), info.get("location", "")
+        backend = info["model"]["backend"]
+        if backend == "vertex":
+            client = VertexBatchClient(project=project, location=location)
+        elif backend == "qwen":
+            client = connect_to_qwen()
+        else:
+            client = LocalGpuClient(info["machine_config"])
+        show_and_send(prepare_retry(args.experiment, args.run, args.artifacts_root, client), client, args, project, location)
+    except RunStopped as error:
+        raise SystemExit(str(error)) from error
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"Stopped: {error}") from error
 
 
 def resume_command_line(args: argparse.Namespace) -> None:
@@ -189,6 +224,10 @@ def main() -> None:
 
     if args.command == "resume-run":
         resume_command_line(args)
+        return
+
+    if args.command == "retry-run":
+        retry_command_line(args)
         return
 
     registry_path = Path(args.registry_path)

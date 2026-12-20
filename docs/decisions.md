@@ -6,8 +6,7 @@ and give the reason.
 
 ## 2026-12-20 — One results table per experiment, and one way to handle failed requests
 
-**Status:** the table and the rules for failed requests are in the code; the retry is not yet
-(output refactor). Every label and column: `docs/results-table.md`.
+**Status:** in the code. Every label and column: `docs/results-table.md`.
 
 **Decision: the table.**
 - **One `results.csv` per experiment**, with the answers of all its model runs, and one row per
@@ -36,6 +35,9 @@ changed, still stops the run at once.
 **Decision: the retry.** The rule of 2026-12-19 covers every request that is not `ok`. It adds
 `incomplete`, `cut_off`, `error` and `missing` to refused, empty and unreadable answers. Still
 once, unchanged, after the run, started on purpose, and never because of a rating's value.
+`retry-run` takes the settings, the audio folder and the bucket from the first run's own record,
+and refuses if the audio or the request text is no longer the same. A retry that could not be sent
+at all does not count as the one retry.
 
 **Why.**
 - Rows made from the list of requests cannot leave out a lost answer silently.
@@ -56,13 +58,14 @@ once, unchanged, after the run, started on purpose, and never because of a ratin
   same as its first.
 - An account or connection problem uses up the first attempt of five requests each time, so solve
   it before resuming. They are labelled `error`, which is reported apart from the model's failures.
+- A retry holds only requests that already failed, so five refusals in a row, which stop the run,
+  are more likely there. `resume-run` then goes on with the rest.
 - If Qwen ever gave a bare "Error code: 400" for an account problem in the middle of a run, those
   requests would be labelled `refused`. `note` says that no reason was given.
 
 ## 2026-12-19 — One retry when a request gets no usable answer
 
-**Status:** decided, not in the code yet (output refactor, D24). Until then, a refused
-request is not sent again. Extended 2026-12-20 to every request that is not `ok`.
+**Status:** in the code (`retry-run`). Extended 2026-12-20 to every request that is not `ok`.
 
 **Decision.** A request that was refused, or whose answer is empty or unreadable, may be sent
 once more, unchanged: same audio, prompt and settings. This holds for every model. Both

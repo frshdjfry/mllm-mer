@@ -30,7 +30,7 @@ from experiment import build_experiment  # noqa: E402
 from local_backend import LocalGpuClient, load_machine_config  # noqa: E402
 from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
-from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
+from run_experiment import RunStopped, describe_run, prepare_retry, prepare_run, send_run  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
 EXPERIMENT = "example__test_v1__20260102T0304"
@@ -148,6 +148,15 @@ class FlamingoRunTest(unittest.TestCase):
         self.send(self.local_config, self.run_here(fake_answer))
         self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}))
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
+
+    def test_a_retry_runs_on_the_same_machine_and_warns(self) -> None:
+        answers = iter([lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}, fake_answer])
+        self.send(self.local_config, self.run_here(lambda conversation: next(answers)(conversation)))
+        self.assertEqual(self.info()["results"], {"ok": 1, "empty": 1})
+        run = prepare_retry(EXPERIMENT, self.run_folder.name, self.root)
+        self.assertIn("will probably answer the same again", describe_run(run))
+        self.assertEqual([line["custom_id"] for line in run.native_requests], ["a__test_v1__t1"])
+        self.assertEqual(self.info()["machine_config"], load_machine_config(self.local_config))
 
     def test_a_failed_run_says_where_the_reason_is(self) -> None:
         answers = iter([fake_answer, None])

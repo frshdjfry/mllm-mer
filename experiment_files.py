@@ -36,6 +36,15 @@ def load_experiment(experiment_id: str, experiments_root: str | Path) -> tuple[P
         return folder, experiment, [json.loads(line) for line in handle]
 
 
+def requests_sent(run_folder: Path, info: dict[str, Any], requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Which of the experiment's requests a run was sent: all of them, except for a retry."""
+    if not info.get("retry_of"):
+        return requests
+    with (run_folder / NATIVE_REQUESTS).open(encoding="utf-8") as handle:
+        sent = {json.loads(line)["custom_id"] for line in handle}
+    return [request for request in requests if request["request_id"] in sent]
+
+
 def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 

@@ -225,8 +225,9 @@ def answer_requests(
                 in_a_row += 1
                 if in_a_row == MAX_FAILURES_IN_A_ROW and custom_id != request_ids[-1]:
                     raise TooManyFailures(
-                        f"{in_a_row} requests in a row failed, so the problem is probably the account or the connection. "
-                        f"Solve it before continuing. The last error: {describe_error(error)}") from error
+                        f"{in_a_row} requests in a row failed. That usually means a problem with the account or the connection: "
+                        "solve it before continuing. In a retry, the songs may just have been refused again. "
+                        f"The last error: {describe_error(error)}") from error
                 continue
             in_a_row = 0
             response["sent"] = sent_settings(kwargs)
