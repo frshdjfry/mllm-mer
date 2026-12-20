@@ -90,10 +90,9 @@ models:
     backend: openai
     model_name: gpt-6.3-astra       # no dated snapshot exists
     tested: false                   # six answers from a test script (2026-12-20), none yet through our own commands
-    settings_sent:                  # none of these changes how the model answers (docs/decisions.md, 2026-12-20)
+    settings_sent:                  # neither of these changes how the model answers (docs/decisions.md, 2026-12-20)
       reasoning_summary: auto       # ask for a summary of the model's reasoning; it only comes if the model did reason
       store: false                  # do not keep the answers on OpenAI's servers for later requests
-      prompt_cache_mode: explicit   # caching off: we mark nothing to be cached, so nothing is written or paid for
     thoughts_returned: "yes"        # a summary only. None came in the six answers, which used 0 reasoning tokens
     documented_defaults:
       temperature: 1.0              # not in the docs: the value the API itself reported in our test
@@ -111,7 +110,7 @@ models:
       - https://developers.openai.com/api/docs/models/gpt-6.3-astra
       - https://developers.openai.com/api/docs/guides/audio-understanding
       - https://developers.openai.com/api/docs/guides/reasoning
-      - https://developers.openai.com/api/docs/guides/prompt-caching
+      - https://developers.openai.com/api/docs/guides/prompt-caching   # mentions the hidden system content
       - https://developers.openai.com/api/docs/guides/batch
     checked: 2026-12-20
 

@@ -3,8 +3,9 @@
 tests/golden/requests.jsonl holds the shared request lines (checked by
 tests/test_neutral_requests.py). This file runs each formatter on those same lines
 and compares the result with the saved native_*.jsonl: what is sent to Gemini (the
-batch line), Qwen (the Chat Completions arguments) and Music Flamingo (the
-conversation). Audio bytes are only named, so no audio file is read.
+batch line), GPT (the batch line), Qwen (the Chat Completions arguments) and Music
+Flamingo (the conversation). Audio bytes and upload IDs are only named, so no audio
+file is read.
 
 If a change is intentional, regenerate the golden files and review the diff
 before committing:
@@ -40,6 +41,7 @@ UPDATE = os.environ.get("UPDATE_GOLDEN") == "1"
 # snapshot name -> (model, where it reads the audio from)
 MODELS = {
     "gemini": ("gemini-4-hydrogen", "gs://example-bucket/audio"),
+    "gpt": ("gpt-6.3-astra", "/data/example"),
     "qwen": ("qwen3.5-omni-plus-2026-03-15", "/data/example"),
     "music_flamingo": ("music-flamingo-2601-hf", "/data/example"),
 }
@@ -96,6 +98,31 @@ class FormatterTest(unittest.TestCase):
     def test_gemini_needs_a_cloud_storage_folder(self) -> None:
         with self.assertRaisesRegex(ValueError, "Cloud Storage"):
             format_request(self.line, load_model("gemini-4-neon"), "/data/example")
+
+    def test_gpt_gets_the_upload_id_when_sending(self) -> None:
+        model = load_model("gpt-6.3-astra")
+        recorded = format_request(self.line, model, "/data/example")
+        sent = format_request(self.line, model, "/data/example", upload_ids={self.line["audio"]["path"]: "file-example"})
+        audio = sent["body"]["input"][0]["content"][0]
+        self.assertEqual(audio, {"type": "input_audio", "file_id": "file-example"})
+        # The record differs from what was sent in the upload ID only.
+        audio["file_id"] = recorded["body"]["input"][0]["content"][0]["file_id"]
+        self.assertEqual(recorded, sent)
+
+    def test_gpt_never_sends_the_placeholder_for_a_missing_upload(self) -> None:
+        with self.assertRaises(KeyError):
+            format_request(self.line, load_model("gpt-6.3-astra"), "/data/example", upload_ids={})
+
+    def test_gpt_refuses_audio_types_openai_does_not_accept(self) -> None:
+        for mime_type in ("audio/flac", "audio/aac"):
+            self.line["audio"]["mime_type"] = mime_type
+            with self.assertRaisesRegex(ValueError, mime_type):
+                format_request(self.line, load_model("gpt-6.3-astra"), "/data/example")
+
+    def test_gpt_is_sent_our_two_settings_and_nothing_else(self) -> None:
+        body = format_request(self.line, load_model("gpt-6.3-astra"), "/data/example")["body"]
+        self.assertEqual(set(body), {"model", "input", "reasoning", "store"})
+        self.assertEqual(body["reasoning"], {"summary": "auto"})  # no effort: OpenAI's default applies
 
     def test_qwen_gets_the_audio_itself_when_sending(self) -> None:
         model = load_model("qwen3.8-omni-flash")

@@ -21,11 +21,13 @@ and give the reason.
   not convert them, because the models would then not all get the same file.
 
 **Decision: what we set.** Temperature, top-p, reasoning effort and answer length stay at OpenAI's
-defaults (2026-11-24). We set three things, and none of them changes how the model answers:
+defaults (2026-11-24). We set two things, and neither changes how the model answers:
 - a summary of the model's reasoning is asked for, as for Gemini;
-- `store: false`, so that answers are not kept on OpenAI's servers for later requests;
-- prompt caching is off. With one prompt per song there is nothing to reuse, and writing to the cache
-  costs 1.25 times the normal input price. With many prompts per song it could save money: decide again then.
+- `store: false`, so that answers are not kept on OpenAI's servers for later requests.
+
+Prompt caching stays at OpenAI's default, which is on. Writing to the cache costs 1.25 times the normal
+input price, so for short clips this is at most a few tens of cents per run. Check the cost again before
+a run with long clips and many prompts per song.
 
 **Decision: when something goes wrong.** The rules of the next entry hold, with these additions:
 - **OpenAI checks the request file only after it has accepted the job.** If the job then gets the status

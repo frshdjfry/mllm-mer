@@ -97,6 +97,8 @@ def prepare_run(
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
     """
     model = load_model(model_key)
+    if model.backend == "openai":
+        raise ValueError(f"{model_key} cannot be run yet: the part that sends to OpenAI is not built.")
     folder, experiment, lines = load_experiment(experiment_id, experiments_root)
     if model.backend == "music-flamingo" and experiment["source_type"] != "audio":
         raise ValueError("Music Flamingo has no text-only experiments yet: not decided (docs/decisions.md, 2026-12-18).")

@@ -8,7 +8,7 @@ layout only: the prompt text and the order of the parts come from the line, and 
 settings from config/models.yaml. Nothing else is added or left out silently.
 
 audio_folder is where the dataset's audio is for this run: a gs:// address for
-Gemini, a local folder for Qwen and Music Flamingo.
+Gemini, a local folder for GPT, Qwen and Music Flamingo.
 
 Used by run_experiment.py.
 """
@@ -23,24 +23,34 @@ from typing import Any
 from model_config import ModelConfig
 from neutral_requests import SCHEMA_VERSION
 
+# The audio types OpenAI accepts. FLAC is not among them, and we do not convert (docs/decisions.md, 2026-12-20).
+GPT_AUDIO_TYPES = {"audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"}
 # Qwen's name for each audio type.
 QWEN_AUDIO_FORMATS = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/flac": "flac", "audio/ogg": "ogg"}
 # Music Flamingo's template uses this text to mark where the audio goes.
 FLAMINGO_AUDIO_MARK = "<sound>"
 
 
-def format_request(line: dict[str, Any], model: ModelConfig, audio_folder: str, include_audio: bool = False) -> dict[str, Any]:
+def format_request(
+    line: dict[str, Any], model: ModelConfig, audio_folder: str, include_audio: bool = False,
+    upload_ids: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """The native request for one line.
 
     Qwen receives the audio inside the request. By default the bytes are left out and
     only named, for the record in native_requests.jsonl; include_audio=True puts them in,
     for sending. Gemini and Music Flamingo are given the file's location instead.
+
+    GPT receives the ID that OpenAI gave the uploaded file. That ID is new for each upload, so the
+    record names the file instead; upload_ids (audio path in the line -> ID) puts them in, for sending.
     """
     if line["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"{line['request_id']}: schema_version {line['schema_version']} is not known (expected {SCHEMA_VERSION})")
     audio_path = f"{str(audio_folder).rstrip('/')}/{line['audio']['path']}" if line["audio"] else ""
     if model.backend == "vertex":
         return format_gemini(line, model, audio_path)
+    if model.backend == "openai":
+        return format_gpt(line, model, audio_path, upload_ids)
     if model.backend == "qwen":
         return format_qwen(line, model, audio_path, include_audio)
     if model.backend == "music-flamingo":
@@ -64,6 +74,25 @@ def format_gemini(line: dict[str, Any], model: ModelConfig, audio_path: str) -> 
     if model.settings_sent.get("include_thoughts"):
         request["generationConfig"] = {"thinkingConfig": {"includeThoughts": True}}
     return {"custom_id": line["request_id"], "method": "generateContent", "request": request}
+
+
+def format_gpt(line: dict[str, Any], model: ModelConfig, audio_path: str, upload_ids: dict[str, str] | None) -> dict[str, Any]:
+    """One line of an OpenAI batch file, for the Responses API."""
+    content: list[dict[str, Any]] = []
+    for part in line["parts"]:
+        if part["type"] == "audio":
+            if line["audio"]["mime_type"] not in GPT_AUDIO_TYPES:
+                raise ValueError(f"{line['request_id']}: OpenAI does not accept audio type {line['audio']['mime_type']}")
+            upload_id = f"<upload ID of {audio_path}>" if upload_ids is None else upload_ids[line["audio"]["path"]]
+            content.append({"type": "input_audio", "file_id": upload_id})
+        else:
+            content.append({"type": "input_text", "text": part["text"]})
+    return {"custom_id": line["request_id"], "method": "POST", "url": "/v1/responses", "body": {
+        "model": model.model_name,
+        "input": [{"role": "user", "content": content}],
+        "reasoning": {"summary": model.settings_sent["reasoning_summary"]},
+        "store": model.settings_sent["store"],
+    }}
 
 
 def format_qwen(line: dict[str, Any], model: ModelConfig, audio_path: str, include_audio: bool) -> dict[str, Any]:
