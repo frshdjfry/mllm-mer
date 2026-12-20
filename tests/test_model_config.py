@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from model_config import check_entry, load_model, load_models  # noqa: E402
+from model_config import ModelConfig, check_entry, load_model, load_models  # noqa: E402
 
 VALID = {
     "backend": "music-flamingo", "model_name": "example/model", "revision": "abc123", "tested": False,
@@ -19,6 +19,7 @@ VALID = {
     "documented_defaults": {"temperature": 1.0, "top_p": 1.0, "top_k": 1, "thinking": "unknown",
                             "max_output_tokens": 10, "system_prompt": "unknown"},
     "limits": {"max_audio_seconds": 60}, "sources": ["https://example.com/model"], "checked": "2026-01-01",
+    "price": {"sent_as": "batch", "input_text": 1, "input_audio": 1.5, "output": 6, "source": "https://example.com/price", "checked": "2026-01-01"},
 }
 
 
@@ -39,6 +40,14 @@ class ModelsFileTest(unittest.TestCase):
 
 
 class CheckEntryTest(unittest.TestCase):
+    def test_a_model_we_run_ourselves_has_no_price(self) -> None:
+        self.assertEqual(check_entry("example", {**VALID, "price": "none"}).price, "none")
+
+    def test_the_record_of_a_run_made_before_prices_can_still_be_read(self) -> None:
+        saved = check_entry("example", VALID).to_dict()
+        del saved["price"]
+        self.assertEqual(ModelConfig(**saved).price, {})
+
     def test_valid_entry_passes(self) -> None:
         self.assertEqual(check_entry("example", VALID).model_name, "example/model")
 
@@ -55,6 +64,10 @@ class CheckEntryTest(unittest.TestCase):
             "no length limit": (lambda e: e["limits"].clear(), "max_audio_seconds"),
             "unquoted yes": (lambda e: e.update(thoughts_returned=True), "thoughts_returned"),
             "misspelt field": (lambda e: e.update(souces=[]), "souces"),
+            "no price": (lambda e: e.pop("price"), "price"),
+            "price without a date": (lambda e: e["price"].pop("checked"), "price"),
+            "price that is not a number": (lambda e: e["price"].update(output="6"), "output"),
+            "price of something else": (lambda e: e["price"].update(sent_as="fast"), "sent_as"),
             "missing field": (lambda e: e.pop("limits"), "limits"),
         }
         for name, (break_it, expected) in mistakes.items():

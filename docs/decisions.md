@@ -55,6 +55,27 @@ a run with long clips and many prompts per song.
 - The answers of a job stay at OpenAI for 30 days, so collect them before that.
 - Not tried yet: refusals, answers that are cut off, jobs that expire or fail.
 
+## 2026-12-20 — Reporting what a model costs to run
+
+**Status:** in the code.
+
+**Decision.**
+- **Models behind an API:** report input, output and reasoning tokens per song, the average clip length,
+  and the price per million tokens with its date. Prices are in `config/models.yaml` and are copied into
+  `run_info.json` with each run, which also gets the run's total tokens.
+- **Music Flamingo:** report the GPU and the running time. Both are in the run's `machine_info.json`.
+  `model_loaded_at` separates loading the model from answering.
+
+**Why.** Prices change, so a price alone soon says little. With the tokens, readers can work out the cost
+at the prices of their day.
+
+**Limitations.**
+- Vendors count audio differently, and GPT counts it double. Compare costs between vendors, not tokens.
+- `qwen3.5-omni-plus` charges more for audio than for text, so its total input tokens are not enough to
+  work out the cost. The split is in `raw_output.jsonl`.
+- These are list prices: free quotas, credits and tax are left out. So are requests that failed without a count.
+- Our GPU time is not a price: what it costs depends on who owns the GPU.
+
 ## 2026-12-20 — One results table per experiment, and one way to handle failed requests
 
 **Status:** in the code. Every label and column: `docs/results-table.md`.

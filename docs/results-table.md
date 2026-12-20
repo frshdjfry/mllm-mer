@@ -62,6 +62,7 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 | `requests_not_ok` | The request IDs of every label except `ok`. |
 | `requests_answered_twice` | The requests that got two answers. |
 | `answers_to_no_request` | IDs of answers that belong to no request of ours. This should be empty. |
+| `tokens` | The input, output and reasoning tokens of the whole run, and how many answers had a count. Use these for what a run took, not the sum of a column in `results.csv`: that shows one attempt per request. A retry has its own total. |
 
 ## `repairs`: what was taken off before reading
 

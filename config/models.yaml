@@ -14,6 +14,9 @@
 #   documented_defaults  what the vendor says applies when we send nothing. For the record
 #                        only: these values are never sent
 #   limits               largest input the vendor accepts
+#   price                US dollars per million tokens, for the way we send requests (sent_as). Reasoning
+#                        counts as output. With its own source and date, because prices change. none if
+#                        we run the model ourselves
 #   sources, checked     where the facts above come from, and the date we read those pages
 #
 # Write "unknown" when the docs don't say. Never guess.
@@ -36,6 +39,13 @@ models:
       system_prompt: unknown
     limits:
       max_audio_seconds: 30240      # "approximately 8.4 hours"
+    price:
+      sent_as: batch                  # half the standard price; for the location "global"
+      input_text: 0.75
+      input_audio: 0.75
+      output: 3.75
+      source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+      checked: 2026-12-20
     sources:
       - https://docs.cloud.google.com/gemini/platform/models/gemini/4-hydrogen
       - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-hydrogen
@@ -58,6 +68,13 @@ models:
       system_prompt: unknown
     limits:
       max_audio_seconds: 30240
+    price:
+      sent_as: batch                  # half the standard price; for the location "global"
+      input_text: 1.50
+      input_audio: 1.50
+      output: 7.50
+      source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+      checked: 2026-12-20
     sources:
       - https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon
       - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-neon
@@ -80,6 +97,13 @@ models:
       system_prompt: unknown
     limits:
       max_audio_seconds: 30240
+    price:
+      sent_as: batch                  # half the standard price; for the location "global"
+      input_text: 0.15
+      input_audio: 0.15
+      output: 1.25
+      source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+      checked: 2026-12-20
     sources:
       - https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-flash-lite
       - https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-5-flash-lite
@@ -106,6 +130,13 @@ models:
       max_file_bytes: 104857600     # 100 MiB per uploaded file
       max_decoded_bytes: 67108864   # 64 MiB of decoded audio per request. Uncompressed CD quality would reach that
                                     # after about 6 minutes; the docs don't say how OpenAI decodes it
+    price:
+      sent_as: batch                  # half the standard price. Writing to the cache costs 1.25 times the input price
+      input_text: 4.00
+      input_audio: 4.00
+      output: 20.00
+      source: https://developers.openai.com/api/docs/pricing
+      checked: 2026-12-20
     sources:
       - https://developers.openai.com/api/docs/models/gpt-6.3-astra
       - https://developers.openai.com/api/docs/guides/audio-understanding
@@ -132,6 +163,13 @@ models:
     limits:
       max_audio_seconds: 10800      # 3 hours
       max_base64_bytes: 10485760    # we send audio inside the request; the encoded text must be under 10 MB
+    price:
+      sent_as: standard               # one by one, in Singapore ("International")
+      input_text: 1.40
+      input_audio: 11.00
+      output: 8.30
+      source: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+      checked: 2026-12-20
     sources:
       - https://www.alibabacloud.com/help/en/model-studio/omni
       - https://www.alibabacloud.com/help/en/model-studio/qwen-omni
@@ -156,6 +194,13 @@ models:
     limits:
       max_audio_seconds: 10800
       max_base64_bytes: 10485760
+    price:
+      sent_as: standard               # one by one, in Singapore ("International")
+      input_text: 0.15
+      input_audio: 0.15
+      output: 0.47
+      source: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+      checked: 2026-12-20
     sources:
       - https://help.aliyun.com/en/model-studio/qwen3-8-omni-flash
       - https://www.alibabacloud.com/help/en/model-studio/qwen-omni
@@ -186,6 +231,7 @@ models:
       max_audio_seconds: 1200       # 20 minutes; anything longer is cut off without a warning
       audio_first_only: true        # its chat template always puts the audio before the text,
                                     # so audio_position: after would have no effect
+    price: none                     # our own GPU: its type and the running time are in each run's machine_info.json
     sources:
       - https://huggingface.co/nvidia/music-flamingo-2601-hf
       - https://huggingface.co/nvidia/music-flamingo-2601-hf/blob/6b5be086d52f65a1e204cb0faf70bf54e2741ecd/generation_config.json

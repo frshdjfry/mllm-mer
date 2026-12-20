@@ -45,7 +45,7 @@ PROMPT = "prompt_id: test_v1\nkind: simple\nprompt_text: |\n  Rate joy from 0 to
 
 def fake_answer(conversation: list[dict]) -> dict:
     """Answers with the name of the audio file it was given."""
-    return {"text": json.dumps({"joy": 5, "heard": Path(conversation[0]["content"][0]["path"]).name}), "output_tokens": 7, "finish_reason": "STOP"}
+    return {"text": json.dumps({"joy": 5, "heard": Path(conversation[0]["content"][0]["path"]).name}), "input_tokens": 9, "output_tokens": 7, "finish_reason": "STOP"}
 
 
 class FlamingoRunTest(unittest.TestCase):
@@ -154,7 +154,7 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
 
     def test_a_retry_runs_on_the_same_machine_and_warns(self) -> None:
-        answers = iter([lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}, fake_answer])
+        answers = iter([lambda conversation: {"text": "[]", "input_tokens": 9, "output_tokens": 1, "finish_reason": "STOP"}, fake_answer])
         self.send(self.local_config, self.run_here(lambda conversation: next(answers)(conversation)))
         self.assertEqual(self.info()["results"], {"ok": 1, "empty": 1})
         run = prepare_retry(EXPERIMENT, self.run_folder.name, self.root)
@@ -193,7 +193,7 @@ class FlamingoRunTest(unittest.TestCase):
         for stops in (failing, interrupted):
             with self.subTest(stops.__name__):
                 self.setUp()
-                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}))
+                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "input_tokens": 9, "output_tokens": 1, "finish_reason": "STOP"}))
                 with self.assertRaisesRegex(RunStopped, "(?s)1 of 2 answers.*retry-run on .*T0304 again"):
                     self.retry(1, stops)
                 stopped = self.run_folder
@@ -213,7 +213,7 @@ class FlamingoRunTest(unittest.TestCase):
         for answered in (1, 2):
             with self.subTest(answered):
                 self.setUp()
-                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}))
+                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "input_tokens": 9, "output_tokens": 1, "finish_reason": "STOP"}))
                 first, record = self.run_folder, []
 
                 def closed(command, cwd, env, pass_fds):
@@ -354,7 +354,7 @@ class FlamingoRunTest(unittest.TestCase):
             answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
             for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
                 model.generate.return_value = Tokens([1, 2, 7, 8, end])
-                self.assertEqual(answer([]), {"text": "an answer", "output_tokens": 3, "finish_reason": reason})
+                self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason})
         for loader in loaders.values():
             self.assertEqual(loader.from_pretrained.call_args.args, ("nvidia/music-flamingo-2601-hf",))
             self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)

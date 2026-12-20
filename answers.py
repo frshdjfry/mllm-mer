@@ -227,12 +227,12 @@ def count_tokens(usage: dict[str, Any]) -> dict[str, int | None]:
         reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage["completion_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
-    if "input_tokens" in usage:  # GPT: the same
+    if "input_tokens" in usage:  # GPT: the same. Music Flamingo: no reasoning reported
         reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
-    return {  # Gemini, or Music Flamingo, which only counts its output
+    return {  # Gemini
         "input_tokens": usage.get("promptTokenCount"),
-        "output_tokens": usage.get("candidatesTokenCount", usage.get("output_tokens")),
+        "output_tokens": usage.get("candidatesTokenCount"),
         "reasoning_tokens": usage.get("thoughtsTokenCount"),
     }
