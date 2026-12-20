@@ -216,7 +216,7 @@ def connect_to(make_client):
     try:
         return make_client()
     except ModuleNotFoundError as error:
-        raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=1.52'") from error
+        raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=3.74.1'") from error
 
 
 def main() -> None:

@@ -596,7 +596,7 @@ class QwenRunTest(unittest.TestCase):
 
     def test_a_missing_openai_package_is_explained(self) -> None:
         with mock.patch.object(cli.qwen_api, "api_settings", return_value=("key", "https://example.invalid")), \
-                mock.patch.dict(sys.modules, {"openai": None}), self.assertRaisesRegex(ValueError, "pip install 'openai>=1.52'"):
+                mock.patch.dict(sys.modules, {"openai": None}), self.assertRaisesRegex(ValueError, "pip install 'openai>=3.74.1'"):
             cli.connect_to_qwen()
 
 
