@@ -6,7 +6,7 @@ and give the reason.
 
 ## 2026-12-20 — How GPT-6.3 Astra runs
 
-**Status:** in the code, tested with a pretend OpenAI only. `retry-run` does not accept GPT runs yet.
+**Status:** in the code, tested with a pretend OpenAI only.
 
 **Decision: how it is sent.**
 - **As a batch job, like Gemini**, through OpenAI's Responses API. One run is one job.
@@ -118,8 +118,10 @@ at all does not count as the one retry.
   count. If only some did not, those are used up, and stay `error`.
 - **Gemini:** if the connection was lost while the job was being made, or the command was killed while
   sending, Google may have it. Another retry is then refused, until the user has looked at Google's
-  list of jobs and adds `--not-at-google` with the name of that retry. Each such retry has to be named.
+  list of jobs and adds `--not-received` with the name of that retry. Each such retry has to be named.
   If the upload failed or Google refused the job, the retry does not count.
+- **GPT:** as for Gemini. A job that OpenAI made and then rejected, because the request file did not pass
+  its check, does not count either: no song was processed.
 - **Music Flamingo** cannot continue a run that stopped. The answers the retry did give are used, and
   `retry-run` can send the others again. Otherwise a time limit would end the retry for good. The
   same holds if the window was closed, once the model's program has ended too.
@@ -129,6 +131,13 @@ at all does not count as the one retry.
 Also from that review: `build-requests` refuses a field type other than the four that are checked,
 because an answer of `null` would count as `ok`. `rebuild-results` needs `--experiment` or `--all`,
 because it also makes the old tables again, with the columns of 2026-11-25.
+
+**Exception (2026-12-20): what OpenAI's own checks blocked is never retried.** Its error guide says not
+to send the same input again after a policy or moderation block. This covers the codes `bio_policy` and
+`misalignment_policy_violation`, and answers stopped by its content filter. It also covers
+`invalid_prompt`, which can be a block or a mistake in the request: the same request would then fail again
+anyway. The rule is about the input, so the other trials of the same song and prompt are not retried
+either. When GPT itself declines to answer, without a block, the usual one retry holds.
 
 **Why.**
 - Rows made from the list of requests cannot leave out a lost answer silently.
@@ -145,6 +154,10 @@ because it also makes the old tables again, with the columns of 2026-11-25.
 - Without the wait in rule 3, a few seconds without a connection would fail five songs at once.
 
 **Limitations.**
+- Blocked songs get a second chance with Gemini and Qwen but not with GPT. Compare models on
+  `first_failure`, which is not affected.
+- Only `retry-run` leaves blocked songs out. A new run of the same songs would send them again, so take
+  them off the song list first.
 - Music Flamingo does not sample at random by default, so its second answer will probably be the
   same as its first.
 - An account or connection problem uses up the first attempt of five requests each time, so solve

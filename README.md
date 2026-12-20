@@ -175,16 +175,17 @@ python cli.py retry-run --experiment <name> --run <run name>
 ```
 
 This shows which requests of a finished run are not `ok`, and sends nothing. Add `--send` to send
-them once more, with the same audio, prompt and settings. For Gemini and Slurm, then run
+them once more, with the same audio, prompt and settings. For Gemini, GPT and Slurm, then run
 `collect-results` again.
 
 - **Once at most,** and never because of a rating's value.
 - **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
   how the first one failed (`first_failure`). Count failure rates from `first_failure`.
 - **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
-- **If a Gemini retry loses the connection or is killed while it is being sent,** Google may still have
+- **What OpenAI's own checks blocked is never sent again,** because OpenAI does not allow it.
+- **If a Gemini or GPT retry loses the connection or is killed while it is being sent,** the vendor may still have
   it. The next `retry-run` then says which job to look for. If it is not there, add
-  `--not-at-google <run>`. If it is, its answers are in the bucket; no command collects them yet.
+  `--not-received <run>`. If it is, no command collects its answers yet.
 - **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
 - **Music Flamingo** does not answer at random by default, so it will probably answer the same.

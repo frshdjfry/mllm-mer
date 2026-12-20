@@ -69,7 +69,8 @@ RUNNING = "JOB_STATE_RUNNING"
 STOPPED = qwen_api.STOPPED
 NOT_SENT = "sending failed"
 # Batch jobs only: the connection was lost while the job was being made, so the vendor may have it.
-MAYBE_SENT = {"vertex": "sending failed, but Google may have received it", "openai": "sending failed, but OpenAI may have received it"}
+VENDORS = {"vertex": "Google", "openai": "OpenAI"}
+MAYBE_SENT = {backend: f"sending failed, but {vendor} may have received it" for backend, vendor in VENDORS.items()}
 # GPT only: the ID that OpenAI gave each song, by its path.
 UPLOAD_IDS = "upload_ids.json"
 
@@ -89,7 +90,8 @@ class PreparedRun:
     earlier_runs: list[str]  # runs of this experiment with the same model
     retry_of: str = ""  # for a retry: the run it belongs to. lines are then only the requests that were not ok
     retried: dict[str, int] = field(default_factory=dict)  # for a retry: how many requests had each label
-    not_at_google: tuple[str, ...] = ()  # for a retry: earlier retries that the user looked for, and Google does not have
+    never_again: int = 0  # for a retry: how many requests are left out because OpenAI blocked them
+    not_received: tuple[str, ...] = ()  # for a retry: earlier retries that the user looked for, and the vendor does not have
 
 
 def prepare_run(
@@ -229,6 +231,8 @@ def describe_run(run: PreparedRun) -> str:
         *([f"Retry of:   {run.retry_of}, with the same settings. Each request can be retried once"] if run.retry_of else []),
         f"Model:      {run.model.key}",
         f"Requests:   {len(run.native_requests)} ({what})",
+        *([f"Left out:   {run.never_again} that OpenAI blocked, or whose song and prompt it blocked; it does not allow sending those again"]
+          if run.never_again else []),
         f"Audio:      {run.audio_files_checked} files in {run.audio_folder}, every file matches its checksum"
         if run.audio_folder else "Audio:      none (text only)",
         f"Settings:   {run.model.settings_sent or 'none'}; everything else is the vendor's default",
@@ -321,9 +325,9 @@ def send_batch_job(
     info = read_json(folder / RUN_INFO)
     name = f"{info['experiment_id']}__{folder.name}"
     if run.model.backend == "vertex":
-        upload, vendor, where = upload_to_google, "Google", f"in the batch jobs of project {info['project']}"
+        upload = upload_to_google
     else:
-        upload, vendor, where = upload_to_openai, "OpenAI", "in OpenAI's list of batches, where it is the job's \"run\""
+        upload = upload_to_openai
     asked = False
     try:
         make_job = upload(folder, run, client, name)
@@ -334,7 +338,8 @@ def send_batch_job(
         info.update(status=MAYBE_SENT[run.model.backend] if maybe_sent else NOT_SENT, error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
         if maybe_sent:
-            print(f"Sending failed, but {vendor} may still have received it: look for\n  {name}\n{where} before sending again.")
+            print(f"Sending failed, but {VENDORS[run.model.backend]} may still have received it: look for\n  {name}\n"
+                  f"{where_listed(info)} before sending again.")
         raise
     info.update(status=job.status, job={
         "job_id": job.job_id, "submitted_at": job.submitted_at,
@@ -342,6 +347,13 @@ def send_batch_job(
     })
     save_json(info, folder / RUN_INFO)
     list_sent_job(registry_path, registry_record(run.experiment, run.model, info))
+
+
+def where_listed(info: dict[str, Any]) -> str:
+    """Where the user can see whether the vendor has this run's job."""
+    if info["model"]["backend"] == "vertex":
+        return f"in the batch jobs of project {info.get('project')}"
+    return "in OpenAI's list of batches, where it is the job's \"run\""
 
 
 def upload_to_google(folder: Path, run: PreparedRun, client: VertexBatchClient, name: str) -> Callable[[], BatchJobSubmission]:
@@ -681,30 +693,36 @@ def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) 
 
 
 def prepare_retry(
-    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_at_google: Sequence[str] = (),
+    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_received: Sequence[str] = (),
 ) -> PreparedRun:
     """The requests of a finished run that are not ok, ready for send_run. Writes and sends nothing.
 
     Everything comes from the run's own record: the settings, the audio folder and the bucket.
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
-    not_at_google: earlier retries that may have been sent, but that the user looked for and did not find at Google.
+    not_received: earlier retries that may have been sent, but that the user looked for and did not find at Google or OpenAI.
     """
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
-    if info["model"]["backend"] == "openai":
-        raise ValueError("GPT runs cannot be retried yet: that part is not built.")
     if info.get("retry_of"):
         raise ValueError(f"{run_id} is itself the retry of {info['retry_of']}. A request is retried once at most.")
     unfinished = why_unfinished(folder, info)
     if unfinished:
         raise ValueError(f"Only a run that has ended can be retried. {run_id}: {unfinished}")
-    already_retried = check_earlier_retries(folder, lines, not_at_google)
-    not_ok = count_results(read_run(folder, info, lines))["requests_not_ok"]
+    already_retried = check_earlier_retries(folder, lines, not_received)
+    answers = read_run(folder, info, lines)
+    not_ok = count_results(answers)["requests_not_ok"]
     if not not_ok:
         raise ValueError(f"Every request of {run_id} is ok; there is nothing to retry.")
-    to_send = {label: [request_id for request_id in ids if request_id not in already_retried] for label, ids in not_ok.items()}
+    # OpenAI's rule is about the input, so the other trials of a blocked request are not sent again either.
+    blocked = {what_is_asked(line) for line in lines if answers.by_request[line["request_id"]].never_again}
+    never_again = {line["request_id"] for line in lines if what_is_asked(line) in blocked}
+    to_send = {label: [request_id for request_id in ids if request_id not in already_retried | never_again] for label, ids in not_ok.items()}
     retried = {label: len(ids) for label, ids in to_send.items() if ids}
     if not retried:
-        raise ValueError(f"Every request of {run_id} that is not ok was already retried. A request is retried once at most.")
+        raise ValueError(
+            f"Nothing of {run_id} can be retried: OpenAI blocked these songs with this prompt, and does not allow sending them again."
+            if never_again else
+            f"Every request of {run_id} that is not ok was already retried. A request is retried once at most.")
+    left_out = sum(request_id in never_again for ids in not_ok.values() for request_id in ids)
     lines = [line for line in lines if any(line["request_id"] in ids for ids in to_send.values())]
 
     model = ModelConfig(**info["model"])
@@ -719,11 +737,17 @@ def prepare_retry(
     return PreparedRun(
         experiment_folder=folder.parent.parent, experiment=experiment, model=model, audio_folder=audio_folder,
         audio_files_checked=len(checksums), batch_folder=batch_folder, lines=lines, native_requests=native_requests,
-        earlier_runs=[run_id], retry_of=run_id, retried=retried, not_at_google=tuple(not_at_google),
+        earlier_runs=[run_id], retry_of=run_id, retried=retried,
+        never_again=left_out, not_received=tuple(not_received),
     )
 
 
-def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_google: Sequence[str]) -> set[str]:
+def what_is_asked(line: dict[str, Any]) -> tuple[Any, str]:
+    """The song and the prompt, which are the same for every trial."""
+    return (line["audio"] or {}).get("sha256"), line["prompt_text_sha256"]
+
+
+def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_received: Sequence[str]) -> set[str]:
     """The requests of this run that a stopped retry already answered. ValueError if another retry is not allowed."""
     answered: set[str] = set()
     uncertain = []
@@ -733,30 +757,31 @@ def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_goog
             continue
         if is_stopped_retry(retry, info):
             answered |= read_run(retry, info, lines).by_request.keys()
-        elif maybe_at_google(retry, info):
+        elif maybe_received(retry, info):
             uncertain.append((retry.name, info))
         else:
             raise ValueError(f"{folder.name} was already retried, in {retry.name} ({info['status']}). A request is retried once at most.")
-    to_look_for = [(name, info) for name, info in uncertain if name not in not_at_google]
+    to_look_for = [(name, info) for name, info in uncertain if name not in not_received]
     if to_look_for:
+        vendor = VENDORS[to_look_for[0][1]["model"]["backend"]]
         raise ValueError(
-            f"Google may have received an earlier retry of {folder.name}, although its sending did not end well. Look for\n"
+            f"{vendor} may have received an earlier retry of {folder.name}, although its sending did not end well. Look for\n"
             + "".join(f"  {info['experiment_id']}__{name}\n" for name, info in to_look_for)
-            + f"in the batch jobs of project {to_look_for[0][1].get('project')}. If one is there, it was the one retry. "
-            f"If none is, add this to the command:\n  --not-at-google {' '.join(name for name, _ in uncertain)}"
+            + f"{where_listed(to_look_for[0][1])}. If one is there, it was the one retry. "
+            f"If none is, add this to the command:\n  --not-received {' '.join(name for name, _ in uncertain)}"
         )
     return answered
 
 
-def maybe_at_google(retry: Path, info: dict[str, Any]) -> bool:
-    """Was this Gemini retry stopped before we knew whether Google has it?"""
-    return info["status"] == MAYBE_SENT["vertex"] or (
-        info["status"] == SENDING and info["model"]["backend"] == "vertex" and not qwen_api.in_use(retry))
+def maybe_received(retry: Path, info: dict[str, Any]) -> bool:
+    """Was this Gemini or GPT retry stopped before we knew whether the vendor has it?"""
+    return info["status"] in MAYBE_SENT.values() or (
+        info["status"] == SENDING and info["model"]["backend"] in VENDORS and not qwen_api.in_use(retry))
 
 
 def check_still_to_retry(run: PreparedRun) -> None:
     """Again, just before sending: another window may have sent the same retry while this one was checking the audio."""
-    answered = check_earlier_retries(run.experiment_folder / "runs" / run.retry_of, run.lines, run.not_at_google)
+    answered = check_earlier_retries(run.experiment_folder / "runs" / run.retry_of, run.lines, run.not_received)
     if answered:
         raise ValueError(f"Another retry of {run.retry_of} has answered some of these requests by now. Nothing was sent; use retry-run again.")
 

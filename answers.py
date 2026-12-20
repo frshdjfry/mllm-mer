@@ -28,6 +28,9 @@ USUAL_REASONS = {"STOP", "stop", "completed"}
 # The error codes with which OpenAI blocks a request because of its content (ResponseError in the openai package).
 # Not "invalid_prompt": that can also be a mistake in the request, so it stays an error, and a person reads the message.
 GPT_POLICY_CODES = {"bio_policy", "misalignment_policy_violation"}
+# What must not be sent to OpenAI again: anything its checks blocked. With "invalid_prompt" we cannot tell, but if
+# the request is at fault, the same one would fail again anyway.
+GPT_NEVER_AGAIN = {*GPT_POLICY_CODES, "invalid_prompt", "content_filter"}
 
 # How Qwen says that its content inspection refused a song, before or in the middle of an answer.
 CONTENT_INSPECTION_MARKS = ("inappropriate content", "data_inspection_failed", "datainspectionfailed")
@@ -52,6 +55,7 @@ class Answer:
     input_tokens: int | None = None
     output_tokens: int | None = None  # without the reasoning
     reasoning_tokens: int | None = None
+    never_again: bool = False  # the vendor does not allow the same request to be sent again (GPT only)
 
 
 def read_answer(line: dict[str, Any], response_schema: dict[str, Any]) -> Answer:
@@ -118,8 +122,9 @@ def read_gpt(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, An
         **count_tokens(body.get("usage") or {}),
     }
     error = line.get("error") or body.get("error")  # the first if the request was not run, the second if it failed
+    code = (error.get("code") or error.get("type") or "no code given") if error else ""
+    about["never_again"] = bool({code, finish_reason} & GPT_NEVER_AGAIN)
     if error:
-        code = error.get("code") or error.get("type") or "no code given"
         note = f"{code}: {error.get('message') or 'no message given'}"
         return ("missing" if code == "batch_expired" else "refused" if code in GPT_POLICY_CODES else "error", note), about
     refusal = " ".join(part.get("refusal") or "" for part in content if part.get("type") == "refusal")

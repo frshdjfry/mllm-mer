@@ -83,9 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     retry_parser.add_argument("--experiment", required=True, help="Experiment name")
     retry_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
     retry_parser.add_argument(
-        "--not-at-google", nargs="+", metavar="RUN", default=[],
-        help="[Gemini] Earlier retries that Google may have received, but that you looked for and did not find among its batch "
-        "jobs. retry-run says when you need this, and names them",
+        "--not-received", nargs="+", metavar="RUN", default=[],
+        help="[Gemini, GPT] Earlier retries that Google or OpenAI may have received, but that you looked for and did not find among its "
+        "batch jobs. retry-run says when you need this, and names them",
     )
     retry_parser.add_argument("--send", action="store_true", help="Really send them. Without it, nothing is sent")
     add_shared_args(retry_parser)
@@ -177,11 +177,13 @@ def retry_command_line(args: argparse.Namespace) -> None:
         backend = info["model"]["backend"]
         if backend == "vertex":
             client = VertexBatchClient(project=project, location=location)
+        elif backend == "openai":
+            client = connect_to(OpenAIBatchClient)
         elif backend == "qwen":
             client = connect_to_qwen()
         else:
             client = LocalGpuClient(info["machine_config"])
-        run = prepare_retry(args.experiment, args.run, args.artifacts_root, client, not_at_google=args.not_at_google)
+        run = prepare_retry(args.experiment, args.run, args.artifacts_root, client, not_received=args.not_received)
         show_and_send(run, client, args, project, location)
     except RunStopped as error:
         raise SystemExit(str(error)) from error

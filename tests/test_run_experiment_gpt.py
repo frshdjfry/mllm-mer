@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 import wave
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -27,7 +27,7 @@ import run_experiment  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from openai_batch import OpenAIBatchClient  # noqa: E402
 from registry import read_registry  # noqa: E402
-from run_experiment import prepare_run, send_run  # noqa: E402
+from run_experiment import prepare_retry, prepare_run, send_run  # noqa: E402
 
 MODEL = "gpt-6.3-astra"
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
@@ -260,13 +260,115 @@ class GptRunTest(unittest.TestCase):
         self.assertFalse((self.folder / "results.csv").exists())
         self.assertEqual(self.collect(), ([], ""))  # said once
 
+    # --- the retry ------------------------------------------------------------------
+
+    def first_run(self, answers: list[dict] = (), failures: list[dict] = (), status: str = "completed") -> None:
+        self.send()
+        self.openai.finish(status, answers, failures)
+        self.collect()
+
+    def retry(self, *not_received: str, hours: int = 1) -> Path:
+        run = prepare_retry(EXPERIMENT, RUN, self.root, self.client, not_received=not_received)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return send_run(run, self.client, self.registry, now=NOW + timedelta(hours=hours))
+
+    def test_a_retry_sends_only_what_was_not_ok_and_uploads_only_those_songs(self) -> None:
+        self.first_run([answer(A1), answer(A2)], [failure(B1, "server_error")])
+        first = self.openai.contents["file-3"].decode().splitlines()
+        retry = self.retry()
+        self.assertEqual([upload["name"] for upload in self.openai.uploads[3:]], [f"{self.sha256['b'][:16]}.wav", "requests.jsonl"])
+        (sent,) = self.openai.contents["file-5"].decode().splitlines()
+        self.assertEqual(sent, first[2].replace('"file-2"', '"file-4"'))  # unchanged, but for the new upload's ID
+        self.assertEqual(self.openai.jobs[1].asked["metadata"], {"run": f"{EXPERIMENT}__{retry.name}"})
+        with self.assertRaisesRegex(ValueError, "already retried"):  # also while it is still running
+            self.retry(hours=2)
+        self.openai.finish(answers=[answer(B1)])
+        self.collect()
+        self.assertEqual(self.labels(), {A1: "ok", A2: "ok", B1: "ok"})
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            self.retry(hours=2)
+
+    def test_which_failures_are_retried(self) -> None:
+        refusal = answer(B1)
+        refusal["response"]["body"]["output"][0]["content"] = [{"type": "refusal", "refusal": "I can't."}]
+        filtered = answer(B1)
+        filtered["response"]["body"].update(status="incomplete", incomplete_details={"reason": "content_filter"})
+        cut_off = answer(B1, '{"jo')
+        cut_off["response"]["body"].update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        for name, line, label, again in (
+            ("no time left", failure(B1, "batch_expired"), "missing", True), ("their server", failure(B1, "server_error"), "error", True),
+            ("cut off", cut_off, "cut_off", True), ("not JSON", answer(B1, "No."), "unexpected", True),
+            ("the model declined", refusal, "refused", True),
+            ("policy check", failure(B1, "bio_policy"), "refused", False),
+            ("policy check", failure(B1, "misalignment_policy_violation"), "refused", False),
+            ("content filter", filtered, "refused", False), ("policy check or our mistake", failure(B1, "invalid_prompt"), "error", False),
+        ):
+            with self.subTest(name, line=line):
+                self.setUp()
+                self.first_run([answer(A1), answer(A2), line])
+                self.assertEqual(self.labels()[B1], label)
+                if again:
+                    self.assertEqual([request["request_id"] for request in prepare_retry(EXPERIMENT, RUN, self.root, self.client).lines], [B1])
+                else:
+                    with self.assertRaisesRegex(ValueError, "OpenAI blocked these songs"):
+                        self.retry()
+
+    def test_the_other_trials_of_a_blocked_request_are_not_sent_again_either(self) -> None:
+        self.first_run([], [failure(A1, "bio_policy"), failure(A2, "server_error"), failure(B1, "server_error")])
+        run = prepare_retry(EXPERIMENT, RUN, self.root, self.client)
+        self.assertEqual(([line["request_id"] for line in run.lines], run.retried, run.never_again), ([B1], {"error": 1}, 2))
+        shown = run_experiment.describe_run(run)
+        self.assertIn("Requests:   1 (only those that were not ok: 1 error)", shown)
+        self.assertIn("Left out:   2 that OpenAI blocked", shown)
+
+    def test_a_retry_that_openai_never_ran_does_not_count(self) -> None:
+        self.first_run([answer(A1), answer(A2)], [failure(B1, "server_error")])
+        self.openai.job_error = api_error(429)  # it refused to make the job
+        with self.assertRaises(Exception):
+            self.retry()
+        self.openai.job_error = None
+        self.retry(hours=2)
+        self.openai.finish("failed")  # it made the job, and then rejected the request file
+        self.assertIn("no song was processed", self.collect()[1])
+        self.retry(hours=3)
+        self.openai.finish(answers=[answer(B1)])
+        self.collect()
+        self.assertEqual(self.labels()[B1], "ok")
+
+    def test_a_retry_that_openai_may_have_received_waits_until_the_user_looked(self) -> None:
+        for how in ("connection lost", "killed"):
+            with self.subTest(how):
+                self.setUp()
+                self.first_run([answer(A1), answer(A2)], [failure(B1, "server_error")])
+                self.openai.job_error = ConnectionError("lost")
+                with self.assertRaises(ConnectionError):
+                    self.retry()
+                self.openai.job_error = None
+                retry = f"{MODEL}__20260102T0404"
+                if how == "killed":
+                    path = self.folder / "runs" / retry / "run_info.json"
+                    path.write_text(json.dumps({**json.loads(path.read_text()), "status": "sending"}))
+                with self.assertRaisesRegex(ValueError, f"(?s)OpenAI may have received.*{EXPERIMENT}__{retry}\n"
+                                                        f"in OpenAI's list of batches.*--not-received {retry}"):
+                    self.retry(hours=2)
+                self.assertEqual(len(self.openai.jobs), 1)
+                self.retry(retry, hours=2)
+                self.assertEqual(len(self.openai.jobs), 2)
+
     # --- the command and the key ----------------------------------------------------
 
-    def test_the_command_sends_only_with_send(self) -> None:
-        command = ["cli.py", "run-experiment", "--experiment", EXPERIMENT, "--model", MODEL, "--audio-folder", str(self.audio),
-                   "--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
-        for extra, message, jobs in (([], "Nothing was sent", 0), (["--send"], "Sent. Run folder:", 1)):
-            with mock.patch.object(sys, "argv", command + extra), contextlib.redirect_stdout(io.StringIO()) as output, \
+    def test_the_commands_send_only_with_send(self) -> None:
+        where = ["--experiment", EXPERIMENT, "--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
+        run = ["cli.py", "run-experiment", *where, "--model", MODEL, "--audio-folder", str(self.audio)]
+        again = ["cli.py", "retry-run", *where, "--run", f"{MODEL}__1"]
+        for command, message, jobs in ((run, "Nothing was sent", 0), ([*run, "--send"], "Sent. Run folder:", 1),
+                                       (again, "Nothing was sent", 1), ([*again, "--send"], "Sent. Run folder:", 2)):
+            if command == again:
+                self.openai.finish(answers=[answer(A1)])
+                self.collect()
+                [folder] = (self.folder / "runs").iterdir()
+                folder.rename(folder.parent / f"{MODEL}__1")  # the retry may be in the same minute
+            with mock.patch.object(sys, "argv", command), contextlib.redirect_stdout(io.StringIO()) as output, \
                     mock.patch.object(cli, "OpenAIBatchClient", return_value=self.client):
                 cli.main()
             self.assertIn(message, output.getvalue())

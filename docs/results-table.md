@@ -123,6 +123,10 @@ the first run. A first answer that is `ok` is never replaced.
 A Music Flamingo retry that stopped part-way cannot be continued. The answers it gave are used, and
 `retry-run` sends only the others again. So one run can have two retries, but never two for one request.
 
+GPT requests that OpenAI's own checks blocked are never sent again, because OpenAI does not allow it.
+They stay `refused`, or `error` if the code was `invalid_prompt`. The other trials of the same song and
+prompt are not sent again either.
+
 | Column | Meaning |
 |---|---|
 | `attempt` | Which attempt the row shows: 1, or 2 if the first was not `ok` and the second was. |
