@@ -119,9 +119,12 @@ class FormatterTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, mime_type):
                 format_request(self.line, load_model("gpt-6.3-astra"), "/data/example")
 
-    def test_gpt_is_sent_our_two_settings_and_nothing_else(self) -> None:
+    def test_gpt_is_sent_our_three_settings_and_nothing_else(self) -> None:
         body = format_request(self.line, load_model("gpt-6.3-astra"), "/data/example")["body"]
-        self.assertEqual(set(body), {"model", "input", "reasoning", "store"})
+        self.assertEqual(set(body), {"model", "input", "reasoning", "store", "prompt_cache_options"})
+        # Caching is off only if no part of the message is marked either.
+        self.assertEqual(body["prompt_cache_options"], {"mode": "explicit"})
+        self.assertNotIn("prompt_cache_breakpoint", json.dumps(body))
         self.assertEqual(body["reasoning"], {"summary": "auto"})  # no effort: OpenAI's default applies
 
     def test_qwen_gets_the_audio_itself_when_sending(self) -> None:

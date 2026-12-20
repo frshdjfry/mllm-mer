@@ -18,7 +18,7 @@ MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
 # temperature, seed or answer length, stays at the vendor's default (docs/decisions.md, 2026-11-24).
 ALLOWED_SETTINGS = {
     "vertex": {"include_thoughts"},
-    "openai": {"reasoning_summary", "store"},
+    "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
     "qwen": set(),
     "music-flamingo": set(),
 }

@@ -8,7 +8,7 @@ NLP) ask for to where they are recorded. Paths are relative to
 |---|---|
 | Exact model and version | `<run>/run_info.json` → `model` (the whole entry from `config/models.yaml`, with the pinned revision for Music Flamingo) and `models_served` (what the provider said answered; also on every line of `<run>/raw_output.jsonl`). Qwen only repeats back the name requested. |
 | Full prompts | `inputs/prompt_spec.yaml`; `requests.jsonl` (every rendered prompt, with `prompt_text_sha256`); `<run>/native_requests.jsonl` (exactly what was sent; for Qwen and GPT, the audio is named instead of included). |
-| Settings | None that change how a model answers. Gemini and GPT are asked for a summary of their reasoning, and OpenAI not to keep GPT's answers for later use. `run_info.json` → `model.settings_sent`, and `model.documented_defaults` with their sources and the date checked. Music Flamingo: `<run>/machine_info.json` → `generation_config`. |
+| Settings | None that change how a model answers. Gemini and GPT are asked for a summary of their reasoning, and OpenAI not to keep GPT's answers or cache its requests. `run_info.json` → `model.settings_sent`, and `model.documented_defaults` with their sources and the date checked. Music Flamingo: `<run>/machine_info.json` → `generation_config`. |
 | Random seeds | None: seeds did not make answers repeatable (`docs/decisions.md`). |
 | Number of runs and variability | `trials` per song in `inputs/`; every trial is its own line. |
 | Failed requests and retries | `results.csv` → `result`, `note`, `first_failure` and `attempt`, with one row for every request; `<run>/run_info.json` → `results` and `requests_not_ok`. Failure rates come from the first attempt. One retry at most (`docs/decisions.md`). |

@@ -113,11 +113,12 @@ models:
   gpt-6.3-astra:
     backend: openai
     model_name: gpt-6.3-astra       # no dated snapshot exists
-    tested: false                   # six answers from a test script (2026-12-20), none yet through our own commands
-    settings_sent:                  # neither of these changes how the model answers (docs/decisions.md, 2026-12-20)
+    tested: true                    # 3 songs through our own commands, 2026-12-20, after six answers from a test script
+    settings_sent:                  # none of these changes how the model answers (docs/decisions.md, 2026-12-20)
       reasoning_summary: auto       # ask for a summary of the model's reasoning; it only comes if the model did reason
       store: false                  # do not keep the answers on OpenAI's servers for later requests
-    thoughts_returned: "yes"        # a summary only. None came in the six answers, which used 0 reasoning tokens
+      prompt_cache_mode: explicit   # caching off: only what we mark is cached, and we mark nothing
+    thoughts_returned: "yes"        # a summary only. None came in the nine answers, which used 0 reasoning tokens
     documented_defaults:
       temperature: 1.0              # not in the docs: the value the API itself reported in our test
       top_p: 1.0                    # the same
@@ -131,7 +132,7 @@ models:
       max_decoded_bytes: 67108864   # 64 MiB of decoded audio per request. Uncompressed CD quality would reach that
                                     # after about 6 minutes; the docs don't say how OpenAI decodes it
     price:
-      sent_as: batch                  # half the standard price. Writing to the cache costs 1.25 times the input price
+      sent_as: batch                  # half the standard price. Caching is off, so it adds no cost
       input_text: 4.00
       input_audio: 4.00
       output: 20.00

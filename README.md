@@ -7,7 +7,7 @@ to every model:
 | Model | Runs on | Names in `config/models.yaml` |
 |---|---|---|
 | Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
-| GPT | OpenAI, as a batch job | `gpt-6.3-astra` (not run with these commands yet) |
+| GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` (not run yet) |
 
@@ -104,8 +104,8 @@ for Music Flamingo and GPT, 3 hours for Qwen, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
 defaults, listed with their sources in `config/models.yaml`. The exceptions do not change how a model
-answers: Gemini and GPT are asked for a summary of their reasoning, and OpenAI is asked not to keep GPT's
-answers for later use. There is no seed option, because seeds did not make
+answers: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
+the answers for later use and not to cache the requests, which would cost extra. There is no seed option, because seeds did not make
 answers repeatable; use `trials` to measure how much they vary.
 
 ### What happens to the songs in a GPT run

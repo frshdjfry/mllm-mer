@@ -6,7 +6,8 @@ and give the reason.
 
 ## 2026-12-20 — How GPT-6.3 Astra runs
 
-**Status:** in the code, tested with a pretend OpenAI only.
+**Status:** in the code. Tested with three real songs, 2026-12-20: all `ok`. Refusals, cut-off answers, errors and
+expired or rejected jobs have only been tested with a pretend OpenAI.
 
 **Decision: how it is sent.**
 - **As a batch job, like Gemini**, through OpenAI's Responses API. One run is one job.
@@ -22,13 +23,15 @@ and give the reason.
   not convert them, because the models would then not all get the same file.
 
 **Decision: what we set.** Temperature, top-p, reasoning effort and answer length stay at OpenAI's
-defaults (2026-11-24). We set two things, and neither changes how the model answers:
+defaults (2026-11-24). We set three things, and none changes how the model answers:
 - a summary of the model's reasoning is asked for, as for Gemini;
-- `store: false`, so that answers are not kept on OpenAI's servers for later requests.
-
-Prompt caching stays at OpenAI's default, which is on. Writing to the cache costs 1.25 times the normal
-input price, so for short clips this is at most a few tens of cents per run. Check the cost again before
-a run with long clips and many prompts per song.
+- `store: false`, so that answers are not kept on OpenAI's servers for later requests;
+- prompt caching is off (`prompt_cache_options.mode: explicit`, with nothing marked to be cached).
+  Writing to the cache costs 1.25 times the normal input price. By default OpenAI saves the song and the
+  prompt together, so another prompt about the same song cannot use it. With caching on, 2,745 of 3,440
+  input tokens of our three test songs were charged at the higher price, and nothing was used again. With it
+  off, the same songs had the same number of input tokens and no such charge. Only repeated `trials` could
+  save money, and in a batch they may all run before anything is saved.
 
 **Decision: when something goes wrong.** The rules of the next entry hold, with these additions:
 - **OpenAI checks the request file only after it has accepted the job.** If the job then gets the status
@@ -48,7 +51,7 @@ a run with long clips and many prompts per song.
   the request.
 
 **Limitations.**
-- The model decides how much it reasons. In the six test answers (three clips, sent twice) it used no
+- The model decides how much it reasons. In the nine test answers (three clips, sent three times) it used no
   reasoning tokens at all. Gemini 4 reasons more by default (`HIGH`). This is a difference between the
   models as their makers offer them, and should be reported with the results.
 - `gpt-6.3-astra` has no dated version, so OpenAI could change it without notice.

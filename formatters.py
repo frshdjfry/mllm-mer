@@ -92,6 +92,7 @@ def format_gpt(line: dict[str, Any], model: ModelConfig, audio_path: str, upload
         "input": [{"role": "user", "content": content}],
         "reasoning": {"summary": model.settings_sent["reasoning_summary"]},
         "store": model.settings_sent["store"],
+        "prompt_cache_options": {"mode": model.settings_sent["prompt_cache_mode"]},
     }}
 
 
