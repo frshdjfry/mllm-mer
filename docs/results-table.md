@@ -33,9 +33,9 @@ and no code tries to rescue it. If one kind becomes common, we decide on one rul
 model and add it here.
 
 **Types.** `number` is any number, `integer` a whole number, `string` text, `boolean` true or
-false. A number written as text (`"71"`) is the wrong type: it is kept as it is and the row is
-`incomplete`. Whether a number is inside the scale (e.g. 0 to 100) is not checked here; that
-belongs in lalm-mer-bench.
+false. Any other type is not checked. A number written as text (`"71"`) is the wrong type: it is
+kept as it is and the row is `incomplete`. Whether a number is inside the scale (e.g. 0 to 100)
+is not checked here; that belongs in lalm-mer-bench.
 
 ## `note`: the details
 

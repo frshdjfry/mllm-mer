@@ -1,0 +1,152 @@
+"""Tests of reading one answer (answers.py). The rules are in docs/results-table.md."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from answers import read_answer, read_failure  # noqa: E402
+
+# Three real answers of 2026-12-19, changed only where something could identify a song, a
+# person or a project: IDs, the prompt, the reasoning, Google's signature and the audio address.
+# 1 and 2: Gemini 4 Neon, inside a code block. 3: Qwen 3.8 Omni Flash, with reasoning.
+REAL = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-19.jsonl").read_text().splitlines()]
+GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
+JOY = {"joy": "number"}
+
+
+def line(text: str, finish_reason: str = "STOP", **others) -> dict:
+    """A line of raw_output.jsonl with this answer."""
+    return {"custom_id": "a__p__t1", "response": {
+        "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": finish_reason}]}, **others}
+
+
+class RealAnswersTest(unittest.TestCase):
+    def test_values_labels_and_repairs(self) -> None:
+        schema = dict.fromkeys(GEMS, "number")
+        answers = [read_answer(real, schema) for real in REAL]
+        self.assertEqual([(a.result, a.repairs, a.note) for a in answers],
+                         [("ok", "code_block", ""), ("ok", "code_block", ""), ("ok", "none", "")])
+        self.assertEqual([list(a.values.values()) for a in answers], [
+            [55, 45, 35, 20, 45, 25, 60, 25, 40], [40, 25, 22, 15, 58, 68, 48, 8, 12], [78, 72, 12, 8, 18, 45, 92, 25, 85]])
+        self.assertTrue(answers[0].raw_answer.startswith("```json"))  # kept as the model wrote it
+
+    def test_what_each_vendor_puts_elsewhere(self) -> None:
+        gemini, _, qwen = [read_answer(real, JOY) for real in REAL]
+        self.assertEqual((gemini.reasoning, qwen.reasoning), ("<a summary of the reasoning>", "<the reasoning>"))
+        self.assertNotIn("reasoning", gemini.raw_answer)
+        self.assertEqual((gemini.model_served, qwen.model_served), ("gemini-4-neon", "qwen3.8-omni-flash"))
+        self.assertEqual((gemini.finish_reason, qwen.finish_reason), ("STOP", "stop"))
+        # Qwen reports 682 tokens of output, of which 593 are reasoning. Gemini counts them apart.
+        self.assertEqual((qwen.input_tokens, qwen.output_tokens, qwen.reasoning_tokens), (782, 89, 593))
+        self.assertEqual((gemini.input_tokens, gemini.output_tokens, gemini.reasoning_tokens), (2452, 98, 893))
+
+
+class LabelTest(unittest.TestCase):
+    def check(self, text: str, result: str, note: str = "", repairs: str = "none", schema: dict | None = None,
+              finish_reason: str = "STOP"):
+        answer = read_answer(line(text, finish_reason), schema or JOY)
+        self.assertEqual((answer.result, answer.note, answer.repairs), (result, note, repairs), text)
+        self.assertEqual(answer.raw_answer, text)
+        return answer
+
+    def test_the_two_repairs(self) -> None:
+        for text, repairs in (('{"joy": 7}', "none"), (' \n{"joy": 7}\n', "none"), ('```json\n{"joy": 7}\n```', "code_block"),
+                              ('```\n{"joy": 7}\n```\n', "code_block"), ('[{"joy": 7}]', "list"),
+                              ('```json\n[{"joy": 7}]\n```', "code_block+list")):
+            self.assertEqual(self.check(text, "ok", repairs=repairs).values, {"joy": 7})
+
+    def test_empty(self) -> None:
+        self.check("", "empty", "no text")
+        self.check(" \n", "empty", "no text")
+        self.check("[]", "empty", "[]")
+        self.check("{}", "empty", "{}")
+        self.check("```json\n{}\n```", "empty", "{}", "code_block")
+        self.check("", "empty", "no text; stopped because: OTHER", finish_reason="OTHER")
+
+    def test_reasoning_is_never_read_as_the_answer(self) -> None:
+        thought = line("")
+        thought["response"]["candidates"][0]["content"]["parts"] = [{"text": '{"joy": 7}', "thought": True}]
+        answer = read_answer(thought, JOY)
+        self.assertEqual((answer.result, answer.values, answer.reasoning), ("empty", {}, '{"joy": 7}'))
+
+    def test_incomplete(self) -> None:
+        both = {"joy": "number", "power": "number"}
+        self.assertEqual(self.check('{"joy": 7}', "incomplete", "missing: power", schema=both).values, {"joy": 7})
+        misspelt = self.check('{"joyful activation": 7}', "incomplete", "missing: joyful_activation",
+                              schema={"joyful_activation": "number"})
+        self.assertEqual((misspelt.values, misspelt.extra_fields), ({}, {"joyful activation": 7}))
+
+    def test_types(self) -> None:
+        for kind, right, wrong in (("number", ["7", "7.5", "-1"], ['"71"', "null", "true", "1e999", "[7]"]),
+                                   ("integer", ["7", "7.0"], ["7.5", '"7"', "false"]),
+                                   ("string", ['"a"', '""'], ["7", "null"]), ("boolean", ["true"], ["1", '"true"'])):
+            for value in right:
+                self.check(f'{{"joy": {value}}}', "ok", schema={"joy": kind})
+            for value in wrong:
+                self.assertEqual(read_answer(line(f'{{"joy": {value}}}'), {"joy": kind}).result, "incomplete", (kind, value))
+        # Kept as the model gave it, not converted.
+        self.assertEqual(self.check('{"joy": "71"}', "incomplete", 'wrong type: joy ("71")').values, {"joy": "71"})
+
+    def test_extra_fields_do_not_make_an_answer_fail(self) -> None:
+        self.assertEqual(self.check('{"joy": 7, "file_id": "guess"}', "ok").extra_fields, {"file_id": "guess"})
+
+    def test_anything_else_is_unexpected_and_not_rescued(self) -> None:
+        around = "not JSON, or other text around it"
+        for text, note in (('Here are my ratings:\n```json\n{"joy": 7}\n```', around), ('{"joy": 7} I hope this helps!', around),
+                           ("I would say 7.", around), ('{"joy": 7', around), ('{"joy": NaN}', "NaN is not JSON"),
+                           ('[{"joy": 7}, {"joy": 8}]', "a list of 2, not one answer"),
+                           ('{"joy": 7, "joy": 8}', "given more than once: joy"),
+                           ("7", "JSON, but not an object with fields")):
+            self.assertEqual(self.check(text, "unexpected", note).values, {})
+
+    def test_cut_off_at_the_length_limit(self) -> None:
+        for reason in ("MAX_TOKENS", "length"):
+            for text in ('{"joy": ', ""):
+                self.check(text, "cut_off", f"Length limit reached ({reason})", finish_reason=reason)
+            self.check('{"joy": 7}', "ok", finish_reason=reason)  # everything asked for is there
+
+
+class FailedRequestTest(unittest.TestCase):
+    def test_gemini(self) -> None:
+        error = read_answer({"custom_id": "a", "status": "Error code 13: internal", "response": {}}, JOY)
+        self.assertEqual((error.result, error.note), ("error", "Error code 13: internal"))
+        blocked = read_answer({"custom_id": "a", "status": "", "response": {"promptFeedback": {"blockReason": "SAFETY"}}}, JOY)
+        self.assertEqual((blocked.result, blocked.note), ("refused", "Reason given: SAFETY"))
+        stopped = {"custom_id": "a", "response": {"candidates": [{"finishReason": "PROHIBITED_CONTENT"}]}}
+        self.assertEqual(read_answer(stopped, JOY).result, "refused")
+        self.assertEqual(read_answer({"custom_id": "a", "response": {}}, JOY).result, "empty")
+
+    def test_qwen(self) -> None:
+        for error, others_answered, result in (
+            ("Output data may contain inappropriate content.", False, "refused"),
+            ("Error code: 400 - {'code': 'data_inspection_failed'}", False, "refused"),
+            ("Error code: 400", True, "refused"),  # no reason given, but nothing is wrong with the account
+            ("Error code: 400", False, "error"),
+            ("Error code: 400 - {'code': 'Arrearage'}", True, "error"),
+            ("Connection error.", True, "error"),
+        ):
+            answer = read_failure({"custom_id": "a", "error": error}, others_answered)
+            self.assertEqual(answer.result, result, error)
+            self.assertIn(error, answer.note)
+        self.assertEqual(read_failure({"custom_id": "a", "error": "Error code: 400"}, True).note, "Error code: 400, no reason given")
+
+
+class RulesPageTest(unittest.TestCase):
+    def test_the_rules_page_defines_every_label_the_code_gives(self) -> None:
+        page = (REPO / "docs/results-table.md").read_text(encoding="utf-8")
+        table = page.split("## `result`")[1].split("\n## ")[0]
+        defined = set(re.findall(r"^\| `(\w+)` \|", table, re.MULTILINE)) - {"result"}  # the heading
+        code = (REPO / "answers.py").read_text(encoding="utf-8")
+        given = set(re.findall(r'(?:return |Answer\()"(\w+)",', code))
+        self.assertEqual(given | {"missing"}, defined)  # missing: given where the table is built
+
+
+if __name__ == "__main__":
+    unittest.main()

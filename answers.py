@@ -1,0 +1,188 @@
+"""Read one saved answer: which values the model gave, and one label for what became of the request.
+
+    raw_output.jsonl, one line          ->  read_answer   ->  Answer
+    rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
+
+The labels and the two repairs are the same for every model, and are defined in
+docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
+counts and the reason for a refusal.
+
+Nothing here changes a file. An answer that does not fit is labelled, never rescued.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from qwen_api import CONTENT_INSPECTION_MARKS
+
+# Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
+# 2.17.0. Qwen: finish_reason in the openai package 3.74.1. Music Flamingo: music_flamingo.py.
+REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
+LENGTH_REASONS = {"MAX_TOKENS", "length"}
+USUAL_REASONS = {"STOP", "stop"}
+
+# The whole answer inside one code block: ```json, the answer, ```
+CODE_BLOCK = re.compile(r"```\w*[ \t]*\n(.*)\n[ \t]*```", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What one results row says about the answer."""
+
+    result: str  # ok, incomplete, empty, refused, cut_off, error, missing or unexpected
+    note: str = ""
+    repairs: str = "none"
+    values: dict[str, Any] = field(default_factory=dict)  # the fields listed in the prompt file
+    extra_fields: dict[str, Any] = field(default_factory=dict)  # any other field the model added
+    raw_answer: str = ""
+    reasoning: str = ""
+    finish_reason: str = ""
+    model_served: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None  # without the reasoning
+    reasoning_tokens: int | None = None
+
+
+def read_answer(line: dict[str, Any], response_schema: dict[str, Any]) -> Answer:
+    """One line of raw_output.jsonl, from any model. response_schema: the prompt file's fields and their types."""
+    response = line.get("response") or {}
+    candidate = (response.get("candidates") or [{}])[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(part.get("text") or "" for part in parts if not part.get("thought"))
+    thoughts = "\n".join(part.get("text") or "" for part in parts if part.get("thought"))  # Gemini
+    finish_reason = candidate.get("finishReason") or ""
+    about = {
+        "raw_answer": text,
+        "reasoning": (line.get("qwen") or {}).get("reasoning") or thoughts,
+        "finish_reason": finish_reason,
+        "model_served": response.get("modelVersion") or "",
+        **count_tokens(response.get("usageMetadata") or {}),
+    }
+    if line.get("status"):  # Gemini puts the error of a failed request here; it is "" otherwise
+        return Answer("error", note=str(line["status"]), **about)
+    blocked = (response.get("promptFeedback") or {}).get("blockReason")  # Gemini refused the request itself
+    if blocked or finish_reason in REFUSED_REASONS:
+        return Answer("refused", note=f"Reason given: {blocked or finish_reason}", **about)
+
+    result, note, repairs, fields = label(text, finish_reason, response_schema)
+    return Answer(
+        result, note=note, repairs=repairs,
+        values={name: value for name, value in fields.items() if name in response_schema},
+        extra_fields={name: value for name, value in fields.items() if name not in response_schema},
+        **about,
+    )
+
+
+def read_failure(record: dict[str, Any], others_answered: bool) -> Answer:
+    """One line of rejected_requests.jsonl: a request for which Qwen gave an error instead of an answer.
+
+    others_answered: were other requests in the same run answered? Then the account and the
+    settings are fine, so a bare "Error code: 400" is about this song.
+    """
+    message = record["error"]
+    if any(mark in message.lower() for mark in CONTENT_INSPECTION_MARKS):
+        return Answer("refused", note=message)
+    if message.strip() == "Error code: 400" and others_answered:
+        return Answer("refused", note=f"{message.strip()}, no reason given")
+    return Answer("error", note=message)
+
+
+def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tuple[str, str, str, dict[str, Any]]:
+    """The label of an answer that arrived, with its note, its repairs and the fields it has."""
+    try:
+        content, repairs = read_json(text)
+        problem = ""
+    except ValueError as error:
+        content, repairs, problem = None, "none", str(error)
+
+    fields = content if isinstance(content, dict) else {}
+    wrong = check_fields(fields, response_schema)
+    if fields and not wrong:
+        return "ok", "", repairs, fields
+    if finish_reason in LENGTH_REASONS:
+        return "cut_off", f"Length limit reached ({finish_reason})", repairs, fields
+    # Worth knowing when an answer is not ok, e.g. Gemini's OTHER.
+    stopped = f"; stopped because: {finish_reason or 'not reported'}" if finish_reason not in USUAL_REASONS else ""
+    if not text.strip():
+        return "empty", f"no text{stopped}", repairs, fields
+    if not problem and content in ([], {}):
+        return "empty", f"{json.dumps(content)}{stopped}", repairs, fields
+    if fields:
+        return "incomplete", f"{wrong}{stopped}", repairs, fields
+    if isinstance(content, list):
+        problem = f"a list of {len(content)}, not one answer"
+    return "unexpected", f"{problem or 'JSON, but not an object with fields'}{stopped}", repairs, fields
+
+
+def read_json(text: str) -> tuple[Any, str]:
+    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON."""
+    repairs = []
+    text = text.strip()
+    inside = CODE_BLOCK.fullmatch(text)
+    if inside:
+        text = inside[1]
+        repairs.append("code_block")
+    try:
+        content = json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
+    except json.JSONDecodeError:
+        raise ValueError("not JSON, or other text around it") from None
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+        content = content[0]
+        repairs.append("list")
+    return content, "+".join(repairs) or "none"
+
+
+def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Python would keep the last of two values for one field, and say nothing."""
+    fields = dict(pairs)
+    if len(fields) < len(pairs):
+        names = [name for name, _ in pairs]
+        raise ValueError(f"given more than once: {', '.join(name for name in fields if names.count(name) > 1)}")
+    return fields
+
+
+def not_a_number(constant: str) -> None:
+    """Python accepts NaN and Infinity, which are not JSON."""
+    raise ValueError(f"{constant} is not JSON")
+
+
+def check_fields(fields: dict[str, Any], response_schema: dict[str, Any]) -> str:
+    """Which of the prompt file's fields are missing or have the wrong type. "" if none."""
+    missing = [name for name in response_schema if name not in fields]
+    wrong = [f"{name} ({json.dumps(fields[name], ensure_ascii=False)})" for name, kind in response_schema.items()
+             if name in fields and not has_type(fields[name], kind)]
+    return "; ".join([
+        *([f"missing: {', '.join(missing)}"] if missing else []),
+        *([f"wrong type: {', '.join(wrong)}"] if wrong else []),
+    ])
+
+
+def has_type(value: Any, kind: Any) -> bool:
+    """Only the four types in docs/results-table.md are checked."""
+    if kind in ("number", "integer"):
+        if isinstance(value, float):  # 1e999 is valid JSON, but becomes infinity
+            return math.isfinite(value) and (kind == "number" or value.is_integer())
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    return True
+
+
+def count_tokens(usage: dict[str, Any]) -> dict[str, int | None]:
+    """The vendor's own counts. None where it gives none."""
+    if "completion_tokens" in usage:  # Qwen: its output count includes the reasoning
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        return {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage["completion_tokens"] - (reasoning or 0),
+                "reasoning_tokens": reasoning}
+    return {  # Gemini, or Music Flamingo, which only counts its output
+        "input_tokens": usage.get("promptTokenCount"),
+        "output_tokens": usage.get("candidatesTokenCount", usage.get("output_tokens")),
+        "reasoning_tokens": usage.get("thoughtsTokenCount"),
+    }
