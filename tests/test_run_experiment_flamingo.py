@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import wave
@@ -31,6 +32,7 @@ from collect import run_collect_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from local_backend import LocalGpuClient, load_machine_config  # noqa: E402
 from model_config import load_model  # noqa: E402
+from qwen_api import in_use  # noqa: E402
 from registry import read_registry  # noqa: E402
 from run_experiment import RunStopped, describe_run, prepare_retry, prepare_run, send_run  # noqa: E402
 
@@ -136,7 +138,7 @@ class FlamingoRunTest(unittest.TestCase):
 
     def run_here(self, answer):
         """Stands in for starting the runner as its own program."""
-        def run(command, cwd, env):
+        def run(command, cwd, env, pass_fds):
             self.assertEqual(command[1:], ["-m", "music_flamingo", "run-folder", "--run", str(self.run_folder.resolve())])
             self.assertEqual((cwd, env["HF_HOME"]), (REPO, "/models"))
             try:
@@ -178,14 +180,14 @@ class FlamingoRunTest(unittest.TestCase):
             return [(row["result"], row["attempt"], row["first_failure"], row["retry_run_id"]) for row in csv.DictReader(handle)]
 
     def test_a_retry_that_stops_part_way_is_used_and_the_rest_can_be_sent_again(self) -> None:
-        def failing(command, cwd, env):
+        def failing(command, cwd, env, pass_fds):
             answers = iter([fake_answer])
             with contextlib.suppress(StopIteration, RuntimeError):
                 self.run_model(lambda conversation: next(answers)(conversation))
             return subprocess.CompletedProcess(command, 1)
 
-        def interrupted(command, cwd, env):
-            failing(command, cwd, env)
+        def interrupted(command, cwd, env, pass_fds):
+            failing(command, cwd, env, pass_fds)
             raise KeyboardInterrupt
 
         for stops in (failing, interrupted):
@@ -205,6 +207,51 @@ class FlamingoRunTest(unittest.TestCase):
                 self.assertEqual(self.rows(), [("ok", "2", "empty", stopped.name), ("ok", "2", "empty", second.name)])
                 with self.assertRaisesRegex(ValueError, "already retried"):
                     self.retry(3, self.run_here(fake_answer))
+
+    def test_a_retry_whose_window_was_closed_can_go_on(self) -> None:
+        """Nothing is written at that moment, so the run stays at "sending"."""
+        for answered in (1, 2):
+            with self.subTest(answered):
+                self.setUp()
+                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}))
+                first, record = self.run_folder, []
+
+                def closed(command, cwd, env, pass_fds):
+                    record.append((self.run_folder / "run_info.json").read_text())
+                    with self.assertRaisesRegex(ValueError, r"already retried, in .* \(sending\)"):  # it is still answering
+                        prepare_retry(EXPERIMENT, first.name, self.root)
+                    answers = iter([fake_answer] * answered)
+                    with contextlib.suppress(StopIteration, RuntimeError):
+                        self.run_model(lambda conversation: next(answers)(conversation))
+                    return subprocess.CompletedProcess(command, 1)
+
+                with self.assertRaises(RunStopped):
+                    self.retry(1, closed)
+                stopped = self.run_folder
+                (stopped / "run_info.json").write_text(record[0])
+                self.assertEqual((stopped / "raw_output.jsonl").exists(), answered == 2)
+                results_table.build_results_table(self.experiment)
+                self.assertEqual([row[0] for row in self.rows()], ["ok", "ok" if answered == 2 else "empty"])
+                if answered == 2:
+                    with self.assertRaisesRegex(ValueError, "Every request .* already retried"):
+                        self.retry(2, self.run_here(fake_answer))
+                else:
+                    second = self.retry(2, self.run_here(fake_answer))
+                    self.assertEqual(self.rows(), [("ok", "2", "empty", stopped.name), ("ok", "2", "empty", second.name)])
+
+    def test_the_run_counts_as_running_while_the_model_program_lives(self) -> None:
+        """Also if only our own program is killed. Here a real program, which leaves another one behind."""
+        python = self.tmp / "python"
+        python.write_text("#!/bin/sh\nsleep 1 >/dev/null 2>&1 &\nexit 1\n")
+        python.chmod(0o755)
+        client = LocalGpuClient({"launcher": "local", "local": {"python": str(python)}})
+        with self.assertRaises(RunStopped):
+            send_run(self.prepare(), client, self.registry, now=NOW)
+        self.assertTrue(in_use(self.run_folder))
+        end = time.monotonic() + 10
+        while in_use(self.run_folder) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertFalse(in_use(self.run_folder))
 
     def test_a_failed_run_says_where_the_reason_is(self) -> None:
         answers = iter([fake_answer, None])
@@ -231,7 +278,7 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertFalse((self.run_folder / "raw_output.jsonl").exists())
 
     def test_ctrl_c_is_not_recorded_as_failed_sending(self) -> None:
-        def interrupted(command, cwd, env):
+        def interrupted(command, cwd, env, pass_fds):
             with contextlib.suppress(KeyboardInterrupt):
                 self.run_model(mock.Mock(side_effect=[fake_answer([{"content": [{"path": "a.wav"}]}]), KeyboardInterrupt()]))
             raise KeyboardInterrupt

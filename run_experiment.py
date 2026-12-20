@@ -36,7 +36,7 @@ import shlex
 import subprocess
 import sys
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,9 +53,9 @@ from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
 from registry import append_registry_record, check_registry, mark_job_collected, read_registry, update_job_status
-from results_table import INTERRUPTED, count_results, is_stopped_retry, read_run, update_table, why_unfinished
+from results_table import INTERRUPTED, SENDING, count_results, is_stopped_retry, read_run, update_table, why_unfinished
 from schemas import BatchJobRecord, utc_now_iso, write_whole
-from vertex_batch import parse_gcs_uri
+from vertex_batch import VertexBatchClient, parse_gcs_uri
 
 DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
 
@@ -85,6 +85,7 @@ class PreparedRun:
     earlier_runs: list[str]  # runs of this experiment with the same model
     retry_of: str = ""  # for a retry: the run it belongs to. lines are then only the requests that were not ok
     retried: dict[str, int] = field(default_factory=dict)  # for a retry: how many requests had each label
+    not_at_google: tuple[str, ...] = ()  # for a retry: earlier retries that the user looked for, and Google does not have
 
 
 def prepare_run(
@@ -247,46 +248,69 @@ def send_run(
     or the LocalGpuClient for Music Flamingo.
     Every run is added to the registry, the list of jobs.
     """
-    now = now or datetime.now(timezone.utc)
+    check_registry(registry_path)
+    with contextlib.ExitStack() as locks:
+        folder, lock = make_run_folder(run, now or datetime.now(timezone.utc), project, location, locks)
+        if run.model.backend == "qwen":
+            ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, run.experiment)
+        elif run.model.backend == "music-flamingo":
+            client.run_lock = lock
+            start_on_gpu(folder, run.model, client, registry_path, run.experiment)
+        else:
+            send_to_google(folder, run, client, registry_path)
+    return folder
+
+
+def make_run_folder(
+    run: PreparedRun, now: datetime, project: str, location: str, locks: contextlib.ExitStack,
+) -> tuple[Path, int | None]:
+    """The folder with everything about the run, written before sending, so that a run that fails half-way still leaves a record.
+
+    Also returns the lock on it, which locks holds until the run was sent. A run that is still "sending"
+    without a lock was killed. For Qwen there is none: ask_qwen takes it.
+    """
     experiment = run.experiment
     run_id = f"{run.model.key}__{now:%Y%m%dT%H%M}"
     folder = run.experiment_folder / "runs" / run_id
-    if folder.exists():
-        raise ValueError(f"{folder} already exists. Runs are never overwritten; try again in a minute.")
-    check_registry(registry_path)
-    folder.mkdir(parents=True)
-    native_path = folder / NATIVE_REQUESTS
-    save_request_lines(run.native_requests, native_path)
-    info: dict[str, Any] = {
-        "run_id": run_id,
-        "experiment_id": experiment["experiment_id"],
-        **({"retry_of": run.retry_of} if run.retry_of else {}),
-        "started_at": now.isoformat(),
-        "status": "sending",
-        "model": run.model.to_dict(),
-        "requests": len(run.native_requests),
-        "audio_folder": run.audio_folder or None,
-        "audio_check": {
-            "files": run.audio_files_checked,
-            "method": "local files against the audio list's SHA-256, then the bucket's MD5 against the local files"
-            if run.model.backend == "vertex" else "files against the audio list's SHA-256",
-        } if run.audio_folder else None,
-        "sha256": {"requests.jsonl": experiment["sha256"]["requests.jsonl"], NATIVE_REQUESTS: sha256_file(native_path)},
-        "code_version": code_version(),
-    }
-    if run.model.backend == "vertex":
-        info.update(project=project, location=location)
-    # Written before sending, so that a run that fails half-way still leaves a record.
-    save_json(info, folder / RUN_INFO)
-    if run.model.backend == "qwen":
-        ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, experiment)
-        return folder
-    if run.model.backend == "music-flamingo":
-        start_on_gpu(folder, run.model, client, registry_path, experiment)
-        return folder
+    with only_one_writer(run.experiment_folder):
+        if folder.exists():
+            raise ValueError(f"{folder} already exists. Runs are never overwritten; try again in a minute.")
+        if run.retry_of:
+            check_still_to_retry(run)
+        folder.mkdir(parents=True)
+        # Before run_info.json, so that no other command sees this run without its lock.
+        lock = None if run.model.backend == "qwen" else locks.enter_context(only_one_at_a_time(folder))
+        native_path = folder / NATIVE_REQUESTS
+        save_request_lines(run.native_requests, native_path)
+        info: dict[str, Any] = {
+            "run_id": run_id,
+            "experiment_id": experiment["experiment_id"],
+            **({"retry_of": run.retry_of} if run.retry_of else {}),
+            "started_at": now.isoformat(),
+            "status": SENDING,
+            "model": run.model.to_dict(),
+            "requests": len(run.native_requests),
+            "audio_folder": run.audio_folder or None,
+            "audio_check": {
+                "files": run.audio_files_checked,
+                "method": "local files against the audio list's SHA-256, then the bucket's MD5 against the local files"
+                if run.model.backend == "vertex" else "files against the audio list's SHA-256",
+            } if run.audio_folder else None,
+            "sha256": {"requests.jsonl": experiment["sha256"]["requests.jsonl"], NATIVE_REQUESTS: sha256_file(native_path)},
+            "code_version": code_version(),
+        }
+        if run.model.backend == "vertex":
+            info.update(project=project, location=location)
+        save_json(info, folder / RUN_INFO)
+    return folder, lock
 
-    remote_path = f"{run.batch_folder}/{experiment['experiment_id']}/{run_id}/{NATIVE_REQUESTS}"
-    display_name = f"{experiment['experiment_id']}__{run_id}"
+
+def send_to_google(folder: Path, run: PreparedRun, client: VertexBatchClient, registry_path: Path) -> None:
+    """Upload the requests and make the batch job."""
+    info = read_json(folder / RUN_INFO)
+    native_path = folder / NATIVE_REQUESTS
+    remote_path = f"{run.batch_folder}/{info['experiment_id']}/{folder.name}/{NATIVE_REQUESTS}"
+    display_name = f"{info['experiment_id']}__{folder.name}"
     asked = False
     try:
         client.upload_file(native_path, remote_path)
@@ -304,15 +328,14 @@ def send_run(
         save_json(info, folder / RUN_INFO)
         if maybe_sent:
             print(f"Sending failed, but Google may still have received it: look for\n  {display_name}\n"
-                  f"in the batch jobs of project {project} before sending again.")
+                  f"in the batch jobs of project {info['project']} before sending again.")
         raise
     info.update(status=job.status, job={
         "job_id": job.job_id, "submitted_at": job.submitted_at,
         "input_uri": job.input_jsonl_uri, "output_uri": job.output_uri_prefix,
     })
     save_json(info, folder / RUN_INFO)
-    list_sent_job(registry_path, registry_record(experiment, run.model, info))
-    return folder
+    list_sent_job(registry_path, registry_record(run.experiment, run.model, info))
 
 
 def refused_by_google(error: BaseException) -> bool:
@@ -369,6 +392,7 @@ def start_on_gpu(
     """Submit the run as a Slurm job, or run it here and wait, as the machine config says."""
     info = read_json(folder / RUN_INFO)
     info["machine_config"] = client.machine
+    save_json(info, folder / RUN_INFO)
     try:
         job = client.submit_batch_job(
             display_name=f"{experiment['experiment_id']}__{folder.name}", model=model.key,
@@ -516,15 +540,15 @@ def qwen_base_url() -> str:
 
 
 @contextlib.contextmanager
-def only_one_at_a_time(folder: Path) -> Iterator[None]:
+def only_one_at_a_time(folder: Path) -> Iterator[int]:
     """Refuse to work on a run that another window is still sending: every request would be paid for twice.
 
-    The lock belongs to this process, so it is also freed when the process is killed.
+    The lock belongs to this process, so it is also freed when the process is killed. qwen_api.in_use looks if there is one.
     """
     handle = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield handle
     except BlockingIOError:
         raise ValueError(f"{folder} is still running in another window.") from None
     finally:
@@ -624,13 +648,13 @@ def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) 
 
 
 def prepare_retry(
-    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_at_google: bool = False,
+    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_at_google: Sequence[str] = (),
 ) -> PreparedRun:
     """The requests of a finished run that are not ok, ready for send_run. Writes and sends nothing.
 
     Everything comes from the run's own record: the settings, the audio folder and the bucket.
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
-    not_at_google: the user looked, and an earlier retry whose sending failed is not among Google's jobs.
+    not_at_google: earlier retries that may have been sent, but that the user looked for and did not find at Google.
     """
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     if info.get("retry_of"):
@@ -660,28 +684,46 @@ def prepare_retry(
     return PreparedRun(
         experiment_folder=folder.parent.parent, experiment=experiment, model=model, audio_folder=audio_folder,
         audio_files_checked=len(checksums), batch_folder=batch_folder, lines=lines, native_requests=native_requests,
-        earlier_runs=[run_id], retry_of=run_id, retried=retried,
+        earlier_runs=[run_id], retry_of=run_id, retried=retried, not_at_google=tuple(not_at_google),
     )
 
 
-def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_google: bool) -> set[str]:
+def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_google: Sequence[str]) -> set[str]:
     """The requests of this run that a stopped retry already answered. ValueError if another retry is not allowed."""
-    retries = [(path.parent, read_json(path)) for path in sorted(folder.parent.glob(f"*/{RUN_INFO}"))]
-    retries = [(retry, info) for retry, info in retries if info.get("retry_of") == folder.name and info["status"] != NOT_SENT]
-    for retry, info in retries:
-        if info["status"] != MAYBE_SENT and not is_stopped_retry(retry, info):
-            raise ValueError(f"{folder.name} was already retried, in {retry.name} ({info['status']}). A request is retried once at most.")
     answered: set[str] = set()
-    for retry, info in retries:
-        if info["status"] != MAYBE_SENT:
+    uncertain = []
+    for path in sorted(folder.parent.glob(f"*/{RUN_INFO}")):
+        retry, info = path.parent, read_json(path)
+        if info.get("retry_of") != folder.name or info["status"] == NOT_SENT:
+            continue
+        if is_stopped_retry(retry, info):
             answered |= read_run(retry, info, lines).by_request.keys()
-        elif not not_at_google:
-            raise ValueError(
-                f"The sending of an earlier retry, {retry.name}, failed, but Google may have received it. Look for\n"
-                f"  {info['experiment_id']}__{retry.name}\nin the batch jobs of project {info.get('project')}. If it is there, it was the "
-                "one retry. If it is not, add --not-at-google to this command."
-            )
+        elif maybe_at_google(retry, info):
+            uncertain.append((retry.name, info))
+        else:
+            raise ValueError(f"{folder.name} was already retried, in {retry.name} ({info['status']}). A request is retried once at most.")
+    to_look_for = [(name, info) for name, info in uncertain if name not in not_at_google]
+    if to_look_for:
+        raise ValueError(
+            f"Google may have received an earlier retry of {folder.name}, although its sending did not end well. Look for\n"
+            + "".join(f"  {info['experiment_id']}__{name}\n" for name, info in to_look_for)
+            + f"in the batch jobs of project {to_look_for[0][1].get('project')}. If one is there, it was the one retry. "
+            f"If none is, add this to the command:\n  --not-at-google {' '.join(name for name, _ in uncertain)}"
+        )
     return answered
+
+
+def maybe_at_google(retry: Path, info: dict[str, Any]) -> bool:
+    """Was this Gemini retry stopped before we knew whether Google has it?"""
+    return info["status"] == MAYBE_SENT or (
+        info["status"] == SENDING and info["model"]["backend"] == "vertex" and not qwen_api.in_use(retry))
+
+
+def check_still_to_retry(run: PreparedRun) -> None:
+    """Again, just before sending: another window may have sent the same retry while this one was checking the audio."""
+    answered = check_earlier_retries(run.experiment_folder / "runs" / run.retry_of, run.lines, run.not_at_google)
+    if answered:
+        raise ValueError(f"Another retry of {run.retry_of} has answered some of these requests by now. Nothing was sent; use retry-run again.")
 
 
 def resume_command(folder: Path, registry_path: Path) -> str:

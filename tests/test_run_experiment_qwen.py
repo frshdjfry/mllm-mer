@@ -400,13 +400,47 @@ class QwenRunTest(unittest.TestCase):
                 self.assertEqual({row["result"] for row in self.table().values()}, {"ok"})
 
     def test_a_retry_that_may_have_reached_qwen_counts(self) -> None:
-        """No reply, but also no sign that there was no connection."""
-        self.send(FakeQwen({1: Refused()}))
-        silent = type("APITimeoutError", (Exception,), {})("Request timed out.")
+        """Silent: no reply, but also no sign that there was no connection."""
+        def silent() -> Exception:
+            return type("APITimeoutError", (Exception,), {})("Request timed out.")
+
+        def offline() -> Exception:
+            error = type("APIConnectionError", (Exception,), {})("Connection error.")
+            error.__cause__ = type("ConnectError", (Exception,), {})("no route")
+            return error
+
+        tries = range(1, 11)  # five for each of the two requests
+        for name, errors in (("every try", {n: silent() for n in tries}),
+                             ("the first try only", {n: silent() if n in (1, 6) else offline() for n in tries}),
+                             ("one of the two requests", {n: silent() if n < 6 else offline() for n in tries})):
+            with self.subTest(name), mock.patch.object(qwen_api.time, "sleep"):
+                self.setUp()
+                self.send(FakeQwen({1: Refused(), 2: Refused()}))
+                qwen = FakeQwen(errors)
+                send_run(self.prepare_retry(), qwen, self.registry, now=LATER)
+                self.assertEqual(len(qwen.calls), 10)
+                with self.assertRaisesRegex(ValueError, "already retried"):
+                    self.prepare_retry()
+
+    def test_a_retry_that_was_resumed_counts(self) -> None:
+        """When it was stopped, a request may have been on its way."""
+        self.send(FakeQwen({1: Refused(), 2: Refused()}))
+        with self.assertRaises(RunStopped):
+            send_run(self.prepare_retry(), FakeQwen({1: KeyboardInterrupt()}), self.registry, now=LATER)
+        error = type("APIConnectionError", (Exception,), {})("Connection error.")
+        error.__cause__ = type("ConnectError", (Exception,), {})("no route")
         with mock.patch.object(qwen_api.time, "sleep"):
-            send_run(self.prepare_retry(), FakeQwen({number: silent for number in range(1, 99)}), self.registry, now=LATER)
+            resume_run(prepare_resume(EXPERIMENT, RETRY, self.root), FakeQwen({number: error for number in range(1, 99)}), self.registry)
         with self.assertRaisesRegex(ValueError, "already retried"):
             self.prepare_retry()
+
+    def test_the_same_retry_in_two_windows_is_sent_once(self) -> None:
+        self.send(FakeQwen({1: Refused()}))
+        first, second, unused = self.prepare_retry(), self.prepare_retry(), FakeQwen()  # both check before either sends
+        send_run(first, FakeQwen(), self.registry, now=LATER)
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            send_run(second, unused, self.registry, now=LATER.replace(minute=LATER.minute + 1))
+        self.assertEqual(unused.calls, [])
 
     def test_when_there_is_nothing_to_retry_or_not_yet(self) -> None:
         with self.assertRaisesRegex(ValueError, "No run at"):

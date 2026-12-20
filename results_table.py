@@ -30,10 +30,11 @@ from experiment_files import (
     DEFAULT_ARTIFACTS_ROOT, PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, only_one_writer, read_json,
     requests_sent, save_json,
 )
-from qwen_api import REJECTED_FILENAME
+from qwen_api import REJECTED_FILENAME, in_use
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
+SENDING = "sending"  # until we know that it was sent. Music Flamingo on this computer: until it has ended
 INTERRUPTED = "interrupted"  # Ctrl-C while Music Flamingo was answering on this computer
 
 
@@ -73,7 +74,9 @@ def describe_result(run_folder: Path) -> str:
     ended = "" if info["status"] == "JOB_STATE_SUCCEEDED" else f". The job ended with {info['status']}"
     if is_stopped_retry(run_folder, info):
         unanswered = info["requests"] - sum(info["results"].values())
-        ended = f". It stopped part-way ({info['status']}); retry-run can send the {unanswered} requests without an answer again"
+        ended = f". It stopped part-way ({info['status']})"
+        if unanswered:
+            ended += f"; retry-run can send the {unanswered} requests without an answer again"
     twice, unknown = info["requests_answered_twice"], info["answers_to_no_request"]
     return (f"{name}: {counts}{ended}"
             + (f"\n  WARNING: answered more than once: {first_few(twice)}" if twice else "")
@@ -162,14 +165,18 @@ def is_stopped_retry(folder: Path, info: dict[str, Any]) -> bool:
 
     So its answers so far are used, and prepare_retry sends the other requests again.
     """
-    return (bool(info.get("retry_of")) and info["model"].get("backend") == "music-flamingo"
-            and info["status"] in {*ENDED, INTERRUPTED} and not (folder / RAW_OUTPUT).exists())
+    if not info.get("retry_of") or info["model"].get("backend") != "music-flamingo":
+        return False
+    if info["status"] == SENDING:  # the window was closed or the computer restarted, unless it is still answering
+        return (info.get("machine_config") or {}).get("launcher") == "local" and not in_use(folder)
+    return info["status"] in {*ENDED, INTERRUPTED} and not (folder / RAW_OUTPUT).exists()
 
 
 def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]]) -> RunAnswers:
     """What became of these requests. Of a stopped retry, only those it answered."""
     if is_stopped_retry(folder, info):
-        lines = lines_by_request(folder / PARTIAL_OUTPUT, unfinished=True)
+        complete = (folder / RAW_OUTPUT).exists()  # only we were stopped, after the last answer
+        lines = lines_by_request(folder / (RAW_OUTPUT if complete else PARTIAL_OUTPUT), unfinished=not complete)
         requests = [request for request in requests if request["request_id"] in lines]
     else:
         lines = lines_by_request(folder / RAW_OUTPUT)

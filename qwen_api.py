@@ -139,7 +139,8 @@ def collect_stream(chunks) -> dict[str, Any]:
     """Join a streamed answer into one record: text, reasoning (if any), model, usage, finish reason.
 
     The openai package gives the same error for a connection lost during an answer as for no connection
-    at all. Only here can we tell them apart, so the first becomes an IncompleteAnswer.
+    at all. Only here can we tell them apart: Qwen had accepted the request, so it may cost money, even if
+    no word of the answer arrived. That becomes an IncompleteAnswer, which is not asked again.
     """
     text: list[str] = []
     reasoning: list[str] = []
@@ -166,13 +167,10 @@ def collect_stream(chunks) -> dict[str, Any]:
 
 
 def until_it_breaks_off(chunks: Iterable[Any]) -> Iterator[Any]:
-    started = False
     try:
-        for chunk in chunks:
-            started = True
-            yield chunk
+        yield from chunks
     except Exception as error:
-        if started and no_reply(error):
+        if no_reply(error):
             raise IncompleteAnswer(f"The answer broke off before the model finished: {error}") from error
         raise
 

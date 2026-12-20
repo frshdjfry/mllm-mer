@@ -182,8 +182,9 @@ them once more, with the same audio, prompt and settings. For Gemini and Slurm, 
 - **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
   how the first one failed (`first_failure`). Count failure rates from `first_failure`.
 - **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
-- **If a Gemini retry loses the connection while it is being sent,** Google may still have it. The
-  command then says which job to look for, and needs `--not-at-google` if it is not there.
+- **If a Gemini retry loses the connection or is killed while it is being sent,** Google may still have
+  it. The next `retry-run` then says which job to look for. If it is not there, add
+  `--not-at-google <run>`. If it is, its answers are in the bucket; no command collects them yet.
 - **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
 - **Music Flamingo** does not answer at random by default, so it will probably answer the same.

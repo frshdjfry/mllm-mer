@@ -150,7 +150,7 @@ class FailureTest(unittest.TestCase):
 
 
 class FakeModelStudio(http.server.BaseHTTPRequestHandler):
-    """Sends one piece of an answer, and then ends the answer (server.ends_well) or loses the connection."""
+    """Accepts the request, sends one piece of an answer (server.sends), and ends well (server.ends_well) or loses the connection."""
 
     protocol_version = "HTTP/1.1"
 
@@ -167,7 +167,8 @@ class FakeModelStudio(http.server.BaseHTTPRequestHandler):
         piece = {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": SERVED, "choices": [
             {"index": 0, "delta": {"content": '{"joy": 5}'}, "finish_reason": "stop" if self.server.ends_well else None}]}
         line = f"data: {json.dumps(piece)}\n\n"
-        self.wfile.write(f"{len(line):x}\r\n{line}\r\n".encode())
+        if self.server.sends:
+            self.wfile.write(f"{len(line):x}\r\n{line}\r\n".encode())
         if self.server.ends_well:
             self.wfile.write(b"0\r\n\r\n")
         else:
@@ -181,7 +182,7 @@ class RealPackageTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModelStudio)
-        self.server.times_asked, self.server.ends_well = 0, True
+        self.server.times_asked, self.server.sends, self.server.ends_well = 0, True, True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -198,10 +199,13 @@ class RealPackageTest(unittest.TestCase):
 
     def test_an_answer_that_breaks_off_is_not_asked_again(self) -> None:
         self.server.ends_well = False
-        with self.assertRaises(qwen_api.IncompleteAnswer) as broke_off:
-            self.ask()
-        self.assertEqual(self.server.times_asked, 1)
-        self.assertFalse(broke_off.exception.never_reached)
+        for sends in (True, False):  # False: Qwen accepted the request, but the connection was lost before the first word
+            with self.subTest(sends):
+                self.server.times_asked, self.server.sends = 0, sends
+                with self.assertRaises(qwen_api.IncompleteAnswer) as broke_off:
+                    self.ask()
+                self.assertEqual(self.server.times_asked, 1)
+                self.assertFalse(broke_off.exception.never_reached)
 
     def test_without_a_connection_we_know_that_nothing_was_sent(self) -> None:
         self.server.shutdown()

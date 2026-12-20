@@ -390,15 +390,73 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "lost"):
             retry()
         self.gemini.batches.create = make_job
-        [name] = [path.name for path in (self.folder / "runs").iterdir() if path != folder]
-        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received it.*{EXPERIMENT}__{name}.*example-project.*--not-at-google"):
+        runs = self.folder / "runs"
+        [name] = [path.name for path in runs.iterdir() if path != folder]
+        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received.*{EXPERIMENT}__{name}\n.*example-project.*--not-at-google {name}"):
             retry()
         self.assertEqual(len(self.gemini.jobs), 2)  # the first run, and the one retry
-        (self.folder / "runs" / name).rename(self.folder / "runs" / f"{MODEL}__earlier")  # the next one is in the same minute
-        self.assertIn("Sent.", retry("--not-at-google"))
-        with self.assertRaisesRegex(SystemExit, "already retried"):
-            retry("--not-at-google")
+        (runs / name).rename(runs / f"{MODEL}__1")  # the next one is in the same minute
+        self.gemini.batches.create = lost
+        with self.assertRaisesRegex(SystemExit, "lost"):
+            retry("--not-at-google", f"{MODEL}__1")
+        self.gemini.batches.create = make_job
+        (runs / name).rename(runs / f"{MODEL}__2")
+        # Having looked for the first says nothing about the second.
+        with self.assertRaisesRegex(SystemExit, f"(?s)Look for\n  {EXPERIMENT}__{MODEL}__2\nin .*--not-at-google {MODEL}__1 {MODEL}__2"):
+            retry("--not-at-google", f"{MODEL}__1")
         self.assertEqual(len(self.gemini.jobs), 3)
+        both = ("--not-at-google", f"{MODEL}__1", f"{MODEL}__2")
+        self.assertIn("Sent.", retry(*both))
+        with self.assertRaisesRegex(SystemExit, "already retried"):
+            retry(*both)
+        self.assertEqual(len(self.gemini.jobs), 4)
+
+    def test_which_errors_prove_that_google_did_not_make_the_job(self) -> None:
+        for code, refused in ((400, True), (403, True), (429, True), (408, False), (499, False), (500, False), (503, False), (None, False)):
+            with self.subTest(code):
+                self.assertEqual(run_experiment.refused_by_google(type("APIError", (Exception,), {"code": code})()), refused)
+
+    def test_the_same_retry_in_two_windows_is_sent_once(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        # Both check before either sends, and a new minute starts in between.
+        first, second = (prepare_retry(EXPERIMENT, folder.name, self.root, self.client) for _ in range(2))
+        make_job = self.gemini.create
+
+        def send(run, minutes: int) -> None:
+            send_run(run, self.client, self.registry, project="p", location="global", now=NOW + timedelta(hours=1, minutes=minutes))
+
+        def meanwhile(**job):
+            with self.assertRaisesRegex(ValueError, r"already retried, in .* \(sending\)"):  # while the first is being sent
+                send(second, 1)
+            return make_job(**job)
+
+        self.gemini.batches.create = meanwhile
+        send(first, 0)
+        with self.assertRaisesRegex(ValueError, "already retried"):  # and afterwards
+            send(second, 2)
+        self.assertEqual(len(self.gemini.jobs), 2)
+        self.assertEqual(len(list((self.folder / "runs").iterdir())), 2)
+
+    def test_a_retry_that_was_killed_while_sending_can_go_on(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        retry = self.folder / "runs" / f"{MODEL}__20260102T0404"
+        record, make_job = [], self.gemini.create
+
+        def remember(**job):
+            record.append((retry / "run_info.json").read_text())
+            return make_job(**job)
+
+        self.gemini.batches.create = remember
+        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        send_run(run, self.client, self.registry, project="p", location="global", now=NOW + timedelta(hours=1))
+        (retry / "run_info.json").write_text(record[0])  # as it is when the computer stops at that moment
+        with self.assertRaisesRegex(ValueError, f"--not-at-google {retry.name}"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        self.assertEqual(len(prepare_retry(EXPERIMENT, folder.name, self.root, self.client, not_at_google=[retry.name]).lines), 1)
 
     def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
         folder = self.send()
