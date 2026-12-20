@@ -29,6 +29,7 @@ import run_experiment  # noqa: E402
 from collect import run_collect_results, run_rebuild_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from registry import read_registry  # noqa: E402
+from results_table import describe_result  # noqa: E402
 from run_experiment import RunStopped, only_one_at_a_time, prepare_resume, prepare_run, resume_run, send_run  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
@@ -67,7 +68,7 @@ class FakeQwen:
             raise self.errors[len(self.calls)]
         audio = kwargs["messages"][0]["content"][0]["input_audio"]["data"].removeprefix("data:;base64,")
         heard = hashlib.sha256(base64.b64decode(audio)).hexdigest()
-        return {"id": "r", "model": kwargs["model"], "finish_reason": "stop", "text": json.dumps({"heard": heard}),
+        return {"id": "r", "model": kwargs["model"], "finish_reason": "stop", "text": json.dumps({"joy": 5, "heard": heard}),
                 "reasoning": "", "usage": {"total_tokens": 10}}
 
 
@@ -129,7 +130,8 @@ class QwenRunTest(unittest.TestCase):
 
     def assert_complete(self) -> None:
         self.assertEqual(self.answers(), {request_id: self.sha[request_id[0]] for request_id in REQUESTS})
-        self.assertEqual((self.info()["status"], self.info()["requests_answered"]), ("JOB_STATE_SUCCEEDED", 4))
+        self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 4}))
+        self.assertTrue((self.experiment / "results.csv").is_file())  # made without a command
         [record] = read_registry(self.registry)
         self.assertEqual((record.status, record.result_collected), ("JOB_STATE_SUCCEEDED", "true"))
 
@@ -267,8 +269,8 @@ class QwenRunTest(unittest.TestCase):
     def test_one_refused_request_does_not_stop_the_run(self) -> None:
         self.send(FakeQwen({2: Refused()}))
         self.assertEqual(sorted(self.answers()), [request_id for request_id in REQUESTS if request_id != "a__test_v1__t2"])
-        self.assertEqual((self.info()["requests_answered"], self.info()["requests_without_answer"]), (3, ["a__test_v1__t2"]))
-        self.assertIn("WARNING: 1 without an answer", run_experiment.describe_result(self.run_folder))
+        self.assertEqual(self.info()["requests_not_ok"], {"refused": ["a__test_v1__t2"]})
+        self.assertIn("3 ok, 1 refused (a__test_v1__t2)", describe_result(self.run_folder))
         self.assertEqual(json.loads((self.run_folder / "rejected_requests.jsonl").read_text())["custom_id"], "a__test_v1__t2")
 
     def test_an_account_problem_stops_the_run_which_can_be_resumed(self) -> None:
@@ -308,13 +310,13 @@ class QwenRunTest(unittest.TestCase):
         self.assertEqual(len(fake.calls), 5)
         self.assert_complete()
 
-    def test_an_empty_answer_does_not_count_as_answered(self) -> None:
+    def test_an_answer_cut_off_before_any_text_is_not_ok(self) -> None:
         class Silent(FakeQwen):
             def __call__(self, kwargs: dict) -> dict:
                 return {**super().__call__(kwargs), "text": "", "finish_reason": "length"}
 
         self.send(Silent())
-        self.assertEqual((self.info()["requests_answered"], len(self.info()["requests_without_answer"])), (0, 4))
+        self.assertEqual(self.info()["results"], {"ok": 0, "cut_off": 4})
 
     # --- things that go wrong on this computer -----------------------------------
 

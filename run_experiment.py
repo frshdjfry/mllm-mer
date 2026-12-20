@@ -33,7 +33,6 @@ import shlex
 import subprocess
 import sys
 import traceback
-from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -41,25 +40,22 @@ from pathlib import Path
 from typing import Any
 
 import qwen_api
+from experiment_files import NATIVE_REQUESTS, PARTIAL_OUTPUT, RAW_OUTPUT, RUN_INFO, load_experiment, read_json, save_json
 from formatters import format_request
 from local_backend import LocalGpuClient
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
 from registry import append_registry_record, check_registry, mark_job_collected, read_registry, update_job_status
+from results_table import update_table
 from schemas import BatchJobRecord, utc_now_iso, write_whole
 from vertex_batch import parse_gcs_uri
 
 DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
 DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 
-RUN_INFO = "run_info.json"
-NATIVE_REQUESTS = "native_requests.jsonl"
-RAW_OUTPUT = "raw_output.jsonl"
 # The folder in the bucket where Gemini's request files go, and where Google writes the answers.
 BATCH_FOLDER = "gemini-batch-runs"
-# Qwen's answers so far. Renamed to raw_output.jsonl when the run is complete.
-PARTIAL_OUTPUT = "raw_output.jsonl.partial"
 REJECTED = qwen_api.REJECTED_FILENAME
 SUCCEEDED = "JOB_STATE_SUCCEEDED"
 RUNNING = "JOB_STATE_RUNNING"
@@ -126,18 +122,6 @@ def prepare_run(
         audio_files_checked=len(checksums), batch_folder=batch_folder.rstrip("/"), lines=lines, native_requests=native_requests,
         earlier_runs=sorted(path.name for path in (folder / "runs").glob(f"{model.key}__*")),
     )
-
-
-def load_experiment(experiment_id: str, experiments_root: str | Path) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
-    folder = Path(experiments_root) / experiment_id
-    if not (folder / "experiment.json").is_file():
-        raise ValueError(f"No experiment made by build-requests at {folder}")
-    experiment = read_json(folder / "experiment.json")
-    requests_path = folder / "requests.jsonl"
-    if sha256_file(requests_path) != experiment["sha256"]["requests.jsonl"]:
-        raise ValueError(f"{requests_path} was changed after it was built. Build a new experiment instead of editing it.")
-    with requests_path.open(encoding="utf-8") as handle:
-        return folder, experiment, [json.loads(line) for line in handle]
 
 
 def audio_checksums(lines: list[dict[str, Any]]) -> dict[str, str]:
@@ -386,6 +370,7 @@ def start_on_gpu(
         save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
     mark_job_collected(registry_path, job.job_id, job.status)
     if job.status != SUCCEEDED:
+        update_table(folder)
         raise RunStopped(f"The run failed after {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers. "
                          f"The reason is in {folder / 'run_failed.txt'}")
 
@@ -582,58 +567,20 @@ def find_run_folder(experiment_folder: Path, job_id: str) -> Path | None:
     return None
 
 
-def describe_result(folder: Path) -> str:
-    info = read_json(folder / RUN_INFO)
-    missing, repeated = info["requests_without_answer"], info["requests_answered_twice"]
-    return (f"{folder / RAW_OUTPUT}: {info['requests_answered']} of {info['requests']} requests answered"
-            + (f". WARNING: {len(missing)} without an answer: {', '.join(missing[:5])}{', ...' if len(missing) > 5 else ''}"
-               if missing else "")
-            + (f". WARNING: answered more than once: {', '.join(repeated[:5])}" if repeated else "")
-            + (f". The job ended with {info['status']}" if info["status"] != SUCCEEDED else ""))
-
-
-def has_text(response: dict[str, Any]) -> bool:
-    """Did the model write an answer? Its reasoning alone is not one, nor is an empty or blocked answer."""
-    return any(
-        part.get("text", "").strip() and not part.get("thought")
-        for candidate in response.get("candidates") or []
-        for part in (candidate.get("content") or {}).get("parts") or []
-    )
-
-
 def save_run_output(folder: Path, output_text: str, status: str) -> str:
-    """Save the raw answers in the run folder, and count them. Returns a one-line summary."""
+    """Save the raw answers in the run folder, and make the results table. Returns a short summary."""
     raw_output = folder / RAW_OUTPUT
     # Qwen's and Music Flamingo's answers are already there, and may be the only copy: leave those alone.
     if not raw_output.is_file() or raw_output.read_text(encoding="utf-8") != output_text:
         write_whole(raw_output, output_text)
     # Only "\n" ends a line: splitlines() would also split at rare characters inside an answer.
-    answers = [json.loads(line) for line in output_text.split("\n") if line.strip()]
-    responses = [answer.get("response") or {} for answer in answers]
-    times_answered = Counter(
-        answer.get("custom_id") for answer, response in zip(answers, responses, strict=True) if has_text(response))
-    with (folder / NATIVE_REQUESTS).open(encoding="utf-8") as handle:
-        request_ids = [json.loads(line)["custom_id"] for line in handle]
-    missing = [request_id for request_id in request_ids if not times_answered[request_id]]
-    info = read_json(folder / RUN_INFO)
-    info.update(
-        status=status, collected_at=utc_now_iso(), requests_answered=len(request_ids) - len(missing),
-        requests_without_answer=missing,
-        requests_answered_twice=[request_id for request_id in request_ids if times_answered[request_id] > 1],
-        models_served=sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
-    )
-    save_json(info, folder / RUN_INFO)
-    return describe_result(folder)
+    responses = [json.loads(line).get("response") or {} for line in output_text.split("\n") if line.strip()]
+    save_json({
+        **read_json(folder / RUN_INFO), "status": status, "collected_at": utc_now_iso(),
+        "models_served": sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
+    }, folder / RUN_INFO)
+    return update_table(folder)
 
 
 def save_run_status(folder: Path, status: str) -> None:
     save_json({**read_json(folder / RUN_INFO), "status": status}, folder / RUN_INFO)
-
-
-def read_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def save_json(content: dict[str, Any], path: Path) -> None:
-    # Whole: a Slurm job may start, and read this, while we are still writing.
-    write_whole(path, json.dumps(content, indent=2, ensure_ascii=False) + "\n")

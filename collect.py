@@ -8,7 +8,7 @@ from typing import Any
 
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
-from results_table import build_results_table
+from results_table import build_results_table, update_table
 from run_experiment import find_run_folder, resume_command, save_run_output, save_run_status
 from schemas import BatchJobRecord, write_whole
 from vertex_batch import VertexBatchClient
@@ -95,12 +95,13 @@ def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_
         if run_folder:
             save_run_status(run_folder, status)
         print(f"No answers: {run_folder or experiment_folder} ended with {status}", file=sys.stderr)
+        if run_folder:
+            print(update_table(run_folder), file=sys.stderr)
         mark_job_collected(registry_path, record.job_id, status)
         return False
 
     # A job that expired or was cancelled can still have answered some requests.
     if run_folder:
-        # Raw answers only; the results table for these runs comes with the output refactor (D19-D21).
         print(save_run_output(run_folder, output_text, status), file=sys.stderr)
     else:
         results_dir = experiment_folder / "results"

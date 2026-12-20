@@ -1,0 +1,45 @@
+"""The files in an experiment folder: their names, and reading and writing them safely.
+
+    outputs/experiments/<experiment>/
+        experiment.json, requests.jsonl      made by build-requests, never changed afterwards
+        results.csv                          made by results_table.py
+        runs/<run>/                          one folder per model run
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from provenance import sha256_file
+from schemas import write_whole
+
+RESULTS = "results.csv"
+# In a run folder:
+RUN_INFO = "run_info.json"
+NATIVE_REQUESTS = "native_requests.jsonl"
+RAW_OUTPUT = "raw_output.jsonl"
+# The answers so far of Qwen or Music Flamingo. Renamed to raw_output.jsonl when the run is complete.
+PARTIAL_OUTPUT = "raw_output.jsonl.partial"
+
+
+def load_experiment(experiment_id: str, experiments_root: str | Path) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
+    folder = Path(experiments_root) / experiment_id
+    if not (folder / "experiment.json").is_file():
+        raise ValueError(f"No experiment made by build-requests at {folder}")
+    experiment = read_json(folder / "experiment.json")
+    requests_path = folder / "requests.jsonl"
+    if sha256_file(requests_path) != experiment["sha256"]["requests.jsonl"]:
+        raise ValueError(f"{requests_path} was changed after it was built. Build a new experiment instead of editing it.")
+    with requests_path.open(encoding="utf-8") as handle:
+        return folder, experiment, [json.loads(line) for line in handle]
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_json(content: dict[str, Any], path: Path) -> None:
+    # Whole: a Slurm job may start, and read this, while we are still writing.
+    write_whole(path, json.dumps(content, indent=2, ensure_ascii=False) + "\n")

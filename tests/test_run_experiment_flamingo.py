@@ -41,7 +41,7 @@ PROMPT = "prompt_id: test_v1\nkind: simple\nprompt_text: |\n  Rate joy from 0 to
 
 def fake_answer(conversation: list[dict]) -> dict:
     """Answers with the name of the audio file it was given."""
-    return {"text": json.dumps({"heard": Path(conversation[0]["content"][0]["path"]).name}), "output_tokens": 7, "finish_reason": "STOP"}
+    return {"text": json.dumps({"joy": 5, "heard": Path(conversation[0]["content"][0]["path"]).name}), "output_tokens": 7, "finish_reason": "STOP"}
 
 
 class FlamingoRunTest(unittest.TestCase):
@@ -109,7 +109,7 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertEqual(collect("JOB_STATE_RUNNING"), [])
         self.run_model()
         self.assertEqual(collect("JOB_STATE_SUCCEEDED"), [EXPERIMENT])
-        self.assertEqual((self.info()["status"], self.info()["requests_answered"]), ("JOB_STATE_SUCCEEDED", 2))
+        self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}))
         self.assertEqual(self.info()["models_served"], ["nvidia/music-flamingo-2601-hf@6b5be086d52f65a1e204cb0faf70bf54e2741ecd"])
 
     def test_the_model_answers_each_request_about_its_own_song(self) -> None:
@@ -146,7 +146,7 @@ class FlamingoRunTest(unittest.TestCase):
 
     def test_running_here_needs_no_collecting(self) -> None:
         self.send(self.local_config, self.run_here(fake_answer))
-        self.assertEqual((self.info()["status"], self.info()["requests_answered"]), ("JOB_STATE_SUCCEEDED", 2))
+        self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}))
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
 
     def test_a_failed_run_says_where_the_reason_is(self) -> None:

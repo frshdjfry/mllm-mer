@@ -6,8 +6,11 @@
     runs/<run>/rejected_requests.jsonl (Qwen)        the requests that got an error instead
         ->  results.csv
 
-The rows come from the list of requests, so a lost answer still has a row. Only results.csv is
-written; everything else is only read. The labels and columns are defined in docs/results-table.md.
+The rows come from the list of requests, so a lost answer still has a row. What became of each
+run's requests is also added to its run_info.json. Everything else is only read. The labels and
+columns are defined in docs/results-table.md.
+
+The table is made each time answers arrive (update_table), and again with rebuild-results.
 """
 
 from __future__ import annotations
@@ -15,39 +18,93 @@ from __future__ import annotations
 import csv
 import io
 import json
+import sys
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from answers import Answer, read_answer, read_failure
-from run_experiment import PARTIAL_OUTPUT, RAW_OUTPUT, REJECTED, RUN_INFO, load_experiment, read_json
+from experiment_files import PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, read_json, save_json
+from qwen_api import REJECTED_FILENAME
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
-RESULTS = "results.csv"
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
+
+
+@dataclass(frozen=True)
+class RunAnswers:
+    """What became of the requests of one run."""
+
+    by_request: dict[str, Answer]  # every request, in the order of requests.jsonl
+    answered_twice: list[str]
+    unknown: list[str]  # IDs of answers to no request of ours
+
+
+def update_table(run_folder: Path) -> str:
+    """Make the table of a run's experiment, now that the run has ended. Returns a summary of this run.
+
+    The raw answers are already saved, so a problem with the table is shown, not raised.
+    """
+    try:
+        build_results_table(run_folder.parent.parent)
+    except Exception as error:  # noqa: BLE001 - the run itself went well and must be recorded as such
+        print(f"WARNING: the results table could not be made: {type(error).__name__}: {error}", file=sys.stderr)
+    return summarise_run(run_folder)
+
+
+def describe_result(run_folder: Path) -> str:
+    """What became of the requests of one run, e.g. "2 ok, 1 refused (song__prompt__t1)"."""
+    info = read_json(run_folder / RUN_INFO)
+    unfinished = why_unfinished(run_folder, info)
+    if unfinished:
+        return f"{run_folder.name}: LEFT OUT of the table: {unfinished}"
+    if "results" not in info:
+        return (f"{run_folder.name}: not in the table yet. Its answers are saved in {run_folder}; "
+                "make the table with rebuild-results")
+    counts = ", ".join(f"{count} {label}" + (f" ({first_few(info['requests_not_ok'][label])})" if label != "ok" else "")
+                       for label, count in info["results"].items())
+    ended = "" if info["status"] == "JOB_STATE_SUCCEEDED" else f". The job ended with {info['status']}"
+    twice, unknown = info["requests_answered_twice"], info["answers_to_no_request"]
+    return (f"{run_folder.name}: {counts}{ended}"
+            + (f"\n  WARNING: answered more than once: {first_few(twice)}" if twice else "")
+            + (f"\n  WARNING: answers that belong to no request: {first_few(unknown)}" if unknown else ""))
+
+
+def summarise_run(run_folder: Path) -> str:
+    """describe_result, and where the table is."""
+    table = run_folder.parent.parent / RESULTS
+    return describe_result(run_folder) + (f"\n  Results table: {table}" if table.is_file() else "")
 
 
 def build_results_table(experiment_folder: Path) -> tuple[bool, str]:
     """Write results.csv from every run that has ended. Returns whether there was one, and a summary to show."""
     _, _, requests = load_experiment(experiment_folder.name, experiment_folder.parent)
     runs = [(path.parent, read_json(path)) for path in (experiment_folder / "runs").glob(f"*/{RUN_INFO}")]
-    rows: list[dict[str, Any]] = []
-    summary = []
-    for folder, info in sorted(runs, key=lambda run: (run[1]["started_at"], run[0].name)):
-        unfinished = why_unfinished(folder, info)
-        if unfinished:
-            summary.append(f"  {folder.name}: LEFT OUT, {unfinished}")
-            continue
-        answers, unknown = read_run(folder, info, requests)
-        rows += [make_row(request, info, answers[request["request_id"]]) for request in requests]
-        summary.append(f"  {folder.name}: {count_labels(answers)}")
-        if unknown:
-            summary.append(f"  WARNING: answers in {folder.name} that belong to no request: {first_few(unknown)}")
-    if not rows:
-        return False, "\n".join([f"{experiment_folder.name}: no table, because no run has ended", *summary])
-    save_table(rows, requests, experiment_folder / RESULTS)
-    return True, "\n".join([f"{experiment_folder / RESULTS}: {len(rows)} rows", *summary])
+    runs.sort(key=lambda run: (run[1]["started_at"], run[0].name))
+    ended = [(folder, info, read_run(folder, info, requests)) for folder, info in runs if not why_unfinished(folder, info)]
+    rows = [make_row(request, info, answers.by_request[request["request_id"]]) for _, info, answers in ended for request in requests]
+    if rows:
+        save_table(rows, requests, experiment_folder / RESULTS)
+    for folder, info, answers in ended:
+        counted = {**info, **count_results(answers)}
+        if counted != info:
+            save_json(counted, folder / RUN_INFO)
+    first_line = f"{experiment_folder / RESULTS}: {len(rows)} rows" if rows else f"{experiment_folder.name}: no table, because no run has ended"
+    return bool(rows), "\n".join([first_line, *(f"  {describe_result(folder)}" for folder, _ in runs)])
+
+
+def count_results(answers: RunAnswers) -> dict[str, Any]:
+    """The part of run_info.json that says what became of the requests."""
+    by_label: dict[str, list[str]] = {"ok": []}
+    for request_id, answer in answers.by_request.items():
+        by_label.setdefault(answer.result, []).append(request_id)
+    return {
+        "results": {label: len(ids) for label, ids in by_label.items()},
+        "requests_not_ok": {label: ids for label, ids in by_label.items() if label != "ok"},
+        "requests_answered_twice": answers.answered_twice,
+        "answers_to_no_request": answers.unknown,
+    }
 
 
 def why_unfinished(folder: Path, info: dict[str, Any]) -> str:
@@ -59,10 +116,9 @@ def why_unfinished(folder: Path, info: dict[str, Any]) -> str:
     return ""
 
 
-def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[dict[str, Answer], list[str]]:
-    """What became of each request of one run, by request ID; and the IDs of answers to no request of ours."""
+def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]]) -> RunAnswers:
     lines = lines_by_request(folder / RAW_OUTPUT)
-    failures = lines_by_request(folder / REJECTED)
+    failures = lines_by_request(folder / REJECTED_FILENAME)
     answers = {}
     for request in requests:
         request_id = request["request_id"]
@@ -72,7 +128,8 @@ def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]])
             answers[request_id] = read_failure(failures[request_id][-1], others_answered=bool(lines))
         else:
             answers[request_id] = Answer("missing", note=f"No answer came back; the run ended with {info['status']}")
-    return answers, sorted((lines.keys() | failures.keys()) - answers.keys())
+    return RunAnswers(answers, answered_twice=[request_id for request_id in answers if len(lines.get(request_id, [])) > 1],
+                      unknown=sorted((lines.keys() | failures.keys()) - answers.keys()))
 
 
 def lines_by_request(path: Path) -> dict[str, list[dict[str, Any]]]:
@@ -137,15 +194,6 @@ def save_table(rows: list[dict[str, Any]], requests: list[dict[str, Any]], path:
     writer.writeheader()
     writer.writerows(rows)
     write_whole(path, text.getvalue())
-
-
-def count_labels(answers: dict[str, Answer]) -> str:
-    """E.g. "2 ok, 1 refused (song__prompt__t1)". Every label but ok names its requests."""
-    by_label: dict[str, list[str]] = defaultdict(list)
-    for request_id, answer in answers.items():
-        by_label[answer.result].append(request_id)
-    return ", ".join(f"{len(ids)} {result}" + ("" if result == "ok" else f" ({first_few(ids)})")
-                     for result, ids in sorted(by_label.items(), key=lambda item: item[0] != "ok"))
 
 
 def first_few(ids: list[str]) -> str:

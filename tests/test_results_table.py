@@ -161,16 +161,19 @@ class ResultsTableTest(unittest.TestCase):
 
     # --- the command --------------------------------------------------------------------
 
-    def test_only_the_table_is_written_and_the_same_each_time(self) -> None:
+    def test_only_the_table_and_the_counts_are_written_and_the_same_each_time(self) -> None:
         self.make()
-        self.run_of("m", [gemini(IDS[0], '{"joy": 1}')], rejected=[{"custom_id": IDS[1], "error": "Error code: 400"}])
+        run = self.run_of("m", [gemini(IDS[0], '{"joy": 1}')], rejected=[{"custom_id": IDS[1], "error": "Error code: 400"}])
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         self.assertEqual(self.build()[0], [NAME])
         after = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
-        table = after.pop(self.folder / "results.csv")
-        self.assertEqual(after, before)
+        self.assertEqual({path for path in after if after[path] != before.get(path)}, {self.folder / "results.csv", run / "run_info.json"})
+        info, old_info = json.loads(after[run / "run_info.json"]), json.loads(before[run / "run_info.json"])
+        self.assertEqual(info, {**old_info, "results": {"ok": 1, "refused": 1, "missing": 1},
+                                "requests_not_ok": {"refused": [IDS[1]], "missing": [IDS[2]]},
+                                "requests_answered_twice": [], "answers_to_no_request": []})
         self.build()
-        self.assertEqual((self.folder / "results.csv").read_bytes(), table)
+        self.assertEqual({path: path.read_bytes() for path in after}, after)
 
     def test_one_experiment(self) -> None:
         for name in (NAME, "other"):

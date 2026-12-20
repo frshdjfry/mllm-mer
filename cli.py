@@ -9,11 +9,11 @@ from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
 from local_backend import LocalGpuClient, load_machine_config
 from model_config import load_model
+from results_table import summarise_run
 from run_experiment import (
     DEFAULT_ARTIFACTS_ROOT,
     DEFAULT_REGISTRY_PATH,
     RunStopped,
-    describe_result,
     describe_resume,
     describe_run,
     prepare_resume,
@@ -132,7 +132,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             print("\nNothing was sent. Add --send to send it.")
             return
         if backend == "qwen" or (backend == "music-flamingo" and client.launcher == "local"):
-            print(f"\nDone. {describe_result(send_run(run, client, Path(args.registry_path)))}")
+            print(f"\nDone. {summarise_run(send_run(run, client, Path(args.registry_path)))}")
             return
         folder = send_run(run, client, Path(args.registry_path), project=args.project, location=args.location)
     except RunStopped as error:
@@ -150,7 +150,7 @@ def resume_command_line(args: argparse.Namespace) -> None:
         if not args.send:
             print("\nNothing was sent. Add --send to continue the run.")
             return
-        print(f"\nDone. {describe_result(resume_run(run, call, Path(args.registry_path)))}")
+        print(f"\nDone. {summarise_run(resume_run(run, call, Path(args.registry_path)))}")
     except RunStopped as error:
         raise SystemExit(str(error)) from error
     except (ValueError, OSError) as error:

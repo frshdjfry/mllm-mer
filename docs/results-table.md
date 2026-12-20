@@ -1,8 +1,10 @@
 # The results table (`results.csv`)
 
-**Status:** `python cli.py rebuild-results --experiment <experiment>` makes the table. Not in the
-code yet (output refactor): making it by itself when answers arrive, and everything about retries.
-Why the rules are as they are: `docs/decisions.md`, 2026-12-20.
+The table is made each time answers arrive: at the end of a Qwen run, and by `collect-results`.
+`python cli.py rebuild-results --experiment <experiment>` makes it again.
+
+**Status:** in the code, except everything about retries (output refactor). Why the rules are as
+they are: `docs/decisions.md`, 2026-12-20.
 
 `outputs/experiments/<experiment>/results.csv` holds the answers of every model the experiment
 was sent to. It is made from the saved raw answers, which are only read. It can be made again at
@@ -52,6 +54,15 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 | `empty` | What came back: no text, `[]` or `{}`. |
 | `incomplete` | Which fields are missing or have the wrong type. |
 | `unexpected` | What did not fit, e.g. text around the JSON. |
+
+## The same labels in `run_info.json`
+
+| Field | What it holds |
+|---|---|
+| `results` | How many requests got each label. |
+| `requests_not_ok` | The request IDs of every label except `ok`. |
+| `requests_answered_twice` | The requests that got two answers. |
+| `answers_to_no_request` | IDs of answers that belong to no request of ours. This should be empty. |
 
 ## `repairs`: what was taken off before reading
 
