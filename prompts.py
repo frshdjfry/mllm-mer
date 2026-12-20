@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from parser import ANSWER_PREFIX, RESERVED_COLUMNS
-from schemas import PromptInstance, PromptSpec
+from schemas import ANSWER_COLUMNS, FIELD_TYPES, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, PromptInstance, PromptSpec
 
 _VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
 
@@ -24,6 +24,10 @@ def load_prompt_spec(path: str | Path) -> PromptSpec:
     kind = require_string(data, "kind")
     prompt_text = require_string(data, "prompt_text")
     response_schema = require_mapping(data, "response_schema")
+    # With any other type, every value would count as right, also null.
+    unknown = [f"{name}: {kind}" for name, kind in response_schema.items() if kind not in FIELD_TYPES]
+    if unknown:
+        raise ValueError(f"response_schema: the type must be one of {', '.join(FIELD_TYPES)}, not {', '.join(unknown)}")
     variables = data.get("variables") or {}
 
     if kind not in {"simple", "templated"}:
@@ -112,7 +116,8 @@ def validate_template_variables(prompt_text: str, variables: dict[str, list[str]
         raise ValueError(f"Prompt spec declares unused variables: {sorted(extra)}")
     # Each variable becomes a results column; it must not replace one of ours
     # or look like a column from the model's answer.
-    clashing = sorted(name for name in declared if name in RESERVED_COLUMNS or name.startswith(ANSWER_PREFIX))
+    ours = {*RESERVED_COLUMNS, *REQUEST_COLUMNS, *RUN_COLUMNS, *ANSWER_COLUMNS, *LAST_COLUMNS}
+    clashing = sorted(name for name in declared if name in ours or name.startswith(ANSWER_PREFIX))
     if clashing:
         raise ValueError(f"Prompt variable names clash with results columns: {clashing}. Rename them.")
 

@@ -10,9 +10,8 @@ to every model:
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` (not run yet) |
 
-**Status (2026-12-18).** The input side is new. `collect-results` saves the raw answers of
-new runs, but they have no results table yet: that is the next part of the work. Why things
-are as they are: `docs/decisions.md`. Every field of the request file: `docs/request-schema.md`.
+Why things are as they are: `docs/decisions.md`. Every field of the request file:
+`docs/request-schema.md`. Every label and column of the results table: `docs/results-table.md`.
 
 ## How it works
 
@@ -21,6 +20,8 @@ are as they are: `docs/decisions.md`. Every field of the request file: `docs/req
    only with `--send`. Run it once per model; every model gets the same requests.
 3. **`collect-results`** fetches the answers of Gemini and Slurm runs when they are ready.
    Qwen answers while the command runs, so there is nothing to collect.
+4. **`results.csv`** is made each time answers arrive: one table per experiment, for all models.
+5. **`retry-run`** sends the requests without a usable answer once more, if you want.
 
 ## Setup
 
@@ -71,8 +72,9 @@ Qwen only.
 **The prompt spec** is a YAML file: one fixed question ([example](examples/simple_prompt.yaml)),
 or a template asked once per value ([example](examples/templated_emotion_prompt.yaml)).
 
-- **Name the answer's fields in the prompt text.** `response_schema` is not sent to any
-  model; it is there to check the answers afterwards.
+- **Ask for JSON, and name the answer's fields, in the prompt text.** `response_schema` is not
+  sent to any model. It lists each field with its type (`number`, `integer`, `string` or
+  `boolean`; no other type is accepted), to check the answers afterwards. Each field becomes a column of the results table.
 - `audio_position: before` (default) or `after` the prompt text. Music Flamingo always gets
   the audio first, so it refuses `after`.
 - `text_position: before` (default) or `after`: the same for transcriptions.
@@ -108,10 +110,13 @@ The answers so far are kept, and the command to continue is printed:
 python cli.py resume-run --experiment <name> --run <run name> --send
 ```
 
-It asks only for the missing answers, with the settings the run started with. Only the
-request in progress when it stopped can be charged twice. A song that Qwen's content
-inspection refuses is logged in `rejected_requests.jsonl`, the run goes on, and that request
-is never sent again. Any other error, such as an overdue account, stops the run.
+It asks the requests that were not asked yet, with the settings the run started with. Only the
+request in progress when it stopped can be charged twice.
+
+A request that fails, for whatever reason, is noted in `rejected_requests.jsonl` and shown on
+screen, and the run goes on. Five failed requests in a row stop the run, because the problem is
+then probably the account or the connection: solve it before you resume. `resume-run` does not
+send the failed requests again; [`retry-run`](#5-send-failed-requests-once-more) does.
 
 Qwen only repeats back the model name we asked for, so it does not prove which version
 answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
@@ -135,6 +140,55 @@ The model's chat template adds a system prompt of its own (quoted in `config/mod
 python cli.py collect-results
 ```
 
+Run it again later if a job is not finished yet. It needs no experiment name: it looks at every
+job that was sent and not collected.
+
+## 4. Read the results
+
+`outputs/experiments/<experiment>/results.csv` has one row per request per run, also for a
+request whose answer was lost. Look at `result` first:
+
+| `result` | Meaning |
+|---|---|
+| `ok` | Every field in the prompt spec was answered, with the right type |
+| `incomplete` | A field is missing or has the wrong type |
+| `empty` | No text, `[]` or `{}` |
+| `refused` | The vendor blocked it because of its content |
+| `cut_off` | The model reached its length limit |
+| `error`, `missing` | The vendor reported an error, or nothing came back |
+| `unexpected` | Anything else, e.g. text around the JSON: look at `raw_answer` |
+
+- **Two runs of the same model** are both in the table. Choose by `run_id` before analysing.
+- **Never edit `results.csv`:** it is made again each time answers arrive. Work in a copy.
+- **Before sharing it,** remove the `reasoning` column, which can quote lyrics.
+
+To make the table again from the saved raw answers, which are only read:
+
+```bash
+python cli.py rebuild-results --experiment <name>
+```
+
+## 5. Send failed requests once more
+
+```bash
+python cli.py retry-run --experiment <name> --run <run name>
+```
+
+This shows which requests of a finished run are not `ok`, and sends nothing. Add `--send` to send
+them once more, with the same audio, prompt and settings. For Gemini and Slurm, then run
+`collect-results` again.
+
+- **Once at most,** and never because of a rating's value.
+- **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
+  how the first one failed (`first_failure`). Count failure rates from `first_failure`.
+- **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
+- **If a Gemini retry loses the connection or is killed while it is being sent,** Google may still have
+  it. The next `retry-run` then says which job to look for. If it is not there, add
+  `--not-at-google <run>`. If it is, its answers are in the bucket; no command collects them yet.
+- **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
+  run again for the others.
+- **Music Flamingo** does not answer at random by default, so it will probably answer the same.
+
 ## What is saved
 
 ```
@@ -142,10 +196,12 @@ outputs/experiments/<experiment>/
 ├── inputs/                  the prompt spec and song list, copied unchanged
 ├── requests.jsonl           the requests, the same for every model
 ├── experiment.json          how it was built: date, code version, checksums, counts
-└── runs/<model>__<time>/
-    ├── run_info.json        model, settings, audio folder, checks, job, dates
+├── results.csv              the answers of every run, made from the files below
+└── runs/<model>__<time>/    one folder per run; a retry has its own, marked with retry_of
+    ├── run_info.json        model, settings, audio folder, checks, job, dates, count of each label
     ├── native_requests.jsonl  exactly what was sent (Qwen: with the audio named, not included)
     ├── raw_output.jsonl     the answers as returned
+    ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
     └── machine_info.json    Music Flamingo only: GPU and software
 outputs/registry/experiments_registry.csv    every job sent
 ```
@@ -160,9 +216,12 @@ outputs/registry/experiments_registry.csv    every job sent
 | `experiment.py`, `neutral_requests.py`, `prompts.py` | Build an experiment |
 | `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
 | `formatters.py` | Turn a request into each model's own format |
-| `run_experiment.py` | Check, send, resume and record a run |
+| `run_experiment.py` | Check, send, resume, retry and record a run |
 | `vertex_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
-| `collect.py`, `parser.py`, `registry.py` | Fetch answers, build results tables, list the jobs |
+| `collect.py`, `registry.py` | Fetch answers, list the jobs |
+| `answers.py`, `results_table.py` | Read and label each answer; make `results.csv` |
+| `experiment_files.py`, `schemas.py` | The files of an experiment, and their columns |
+| `parser.py` | Results tables of experiments made before 2026-12-18 |
 
 Tests need no network, GPU or key: `python -m unittest discover -s tests`. Snapshots in
 `tests/golden/` show exactly what each model is sent. After an intended change, rewrite them
@@ -175,8 +234,12 @@ last version that has them is the git tag `old-submit-commands`. Their results c
 collected, and rebuilt from the saved raw answers (which are only read):
 
 ```bash
-python cli.py rebuild-results
+python cli.py rebuild-results --experiment <name>
 ```
+
+With `--all` instead of `--experiment`, every table is made again, old and new. Old tables from before
+2026-11-25 then get other column names (`answer_wonder` instead of `wonder`), so copy them first if you
+still use them.
 
 Their folders hold `input_manifest.json`, `experiment_spec.json`, `prompt_instances.json`,
 `requests.jsonl`, `request_metadata.csv` and `results/`, with the table in
@@ -261,5 +324,5 @@ The prompt text itself is not a column: `prompt_instance_id` and
 Tables built before 2026-11-25 have no `answer_` prefix and no
 `audio_sha256`, and an answer key could overwrite a column of the same name:
 in Gemini runs whose prompt asked for `"file_id"`, the `file_id` column holds
-the model's guess. `rebuild-results` (below) rebuilds them from the saved raw
+the model's guess. `rebuild-results` (above) rebuilds them from the saved raw
 output.

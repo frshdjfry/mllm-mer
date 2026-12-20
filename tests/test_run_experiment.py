@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import hashlib
 import io
 import json
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -27,8 +28,9 @@ import collect  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from model_config import load_model  # noqa: E402
 from registry import read_registry  # noqa: E402
+import results_table  # noqa: E402
 import run_experiment  # noqa: E402
-from run_experiment import RunStopped, prepare_run, send_run  # noqa: E402
+from run_experiment import RunStopped, prepare_retry, prepare_run, send_run  # noqa: E402
 from vertex_batch import VertexBatchClient  # noqa: E402
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
@@ -126,16 +128,22 @@ class RunExperimentTest(unittest.TestCase):
         self.assertFalse((self.folder / "runs").exists())
         self.assertFalse(self.registry.exists())
 
-    def answer(self, folder: Path, count: int = 2) -> str:
-        """Finish the job: Gemini writes its answers to the bucket."""
+    def answer(self, folder: Path, count: int = 2, lines: list[tuple[str, dict]] | None = None, job: str = "jobs/1") -> str:
+        """Finish the job: Gemini writes its answers to the bucket. lines: request IDs, each with Gemini's candidate."""
         requests = [json.loads(line) for line in (folder / "native_requests.jsonl").read_text().splitlines()]
         text = "".join(json.dumps({"custom_id": request["custom_id"], "response": {
             "candidates": [{"content": {"parts": [{"text": '{"joy": 5}'}]}}], "modelVersion": MODEL}}) + "\n"
             for request in requests[:count])
-        job = self.gemini.jobs["jobs/1"]
-        job.state.name = "JOB_STATE_SUCCEEDED"
-        self.storage.files[f"{job.dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"] = text.encode()
+        if lines is not None:
+            text = "".join(json.dumps({"custom_id": name, "response": {"candidates": [candidate]}}) + "\n" for name, candidate in lines)
+        sent = self.gemini.jobs[job]
+        sent.state.name = "JOB_STATE_SUCCEEDED"
+        self.storage.files[f"{sent.dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"] = text.encode()
         return text
+
+    def table(self) -> list[dict[str, str]]:
+        with (self.folder / "results.csv").open(encoding="utf-8", newline="") as handle:
+            return list(csv.DictReader(handle))
 
     def collect(self) -> tuple[list[str], str]:
         messages = io.StringIO()
@@ -246,7 +254,7 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()) as output:
             self.send()
         info = json.loads((self.folder / f"runs/{MODEL}__20260102T0304/run_info.json").read_text())
-        self.assertEqual((info["status"], info["error"]), ("sending failed", "ConnectionError: lost"))
+        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT, "ConnectionError: lost"))
         self.assertIn("before sending again", output.getvalue())
         self.assertFalse(self.registry.exists())
 
@@ -259,20 +267,22 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual(self.collect()[0], [EXPERIMENT])
         self.assertEqual((folder / "raw_output.jsonl").read_text(), text)
         info = json.loads((folder / "run_info.json").read_text())
-        self.assertEqual((info["status"], info["requests_answered"], info["models_served"]), ("JOB_STATE_SUCCEEDED", 2, [MODEL]))
-        self.assertFalse((self.folder / "results").exists())
+        self.assertEqual((info["status"], info["results"], info["models_served"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}, [MODEL]))
+        self.assertEqual([row["result"] for row in self.table()], ["ok", "ok"])
         self.assertEqual(self.collect()[0], [])  # not collected twice
-        self.assertEqual(collect.run_rebuild_results(self.registry, self.root), [])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(collect.run_rebuild_results(self.registry, self.root), [EXPERIMENT])
 
     def test_collect_warns_about_missing_answers(self) -> None:
         self.answer(self.send(), count=1)
-        self.assertIn("1 of 2 requests answered. WARNING: 1 without an answer", self.collect()[1])
+        self.assertIn("1 ok, 1 missing (b__test_v1__t1)", self.collect()[1])
 
     def test_collect_records_a_failed_job(self) -> None:
         folder = self.send()
         self.gemini.jobs["jobs/1"].state.name = "JOB_STATE_FAILED"
         self.assertIn("ended with JOB_STATE_FAILED", self.collect()[1])
         self.assertEqual(json.loads((folder / "run_info.json").read_text())["status"], "JOB_STATE_FAILED")
+        self.assertEqual([row["result"] for row in self.table()], ["missing", "missing"])
 
     def test_a_job_that_ended_early_still_gives_its_answers(self) -> None:
         for state in ("JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_EXPIRED", "JOB_STATE_CANCELLED"):
@@ -283,10 +293,10 @@ class RunExperimentTest(unittest.TestCase):
                 self.gemini.jobs["jobs/1"].state.name = state
                 collected, messages = self.collect()
                 self.assertEqual(collected, [EXPERIMENT])
-                self.assertRegex(messages, f"1 of 2 requests answered.*{state}")
+                self.assertRegex(messages, f"1 ok, 1 missing.*{state}")
                 self.assertEqual((folder / "raw_output.jsonl").read_text(), text)
                 info = json.loads((folder / "run_info.json").read_text())
-                self.assertEqual((info["status"], info["requests_without_answer"]), (state, ["b__test_v1__t1"]))
+                self.assertEqual((info["status"], info["requests_not_ok"]), (state, {"missing": ["b__test_v1__t1"]}))
 
     def test_an_expired_job_without_answers_is_reported(self) -> None:
         self.send()
@@ -298,30 +308,162 @@ class RunExperimentTest(unittest.TestCase):
         self.send()
         self.assertIn(f"Not finished yet: {EXPERIMENT} (JOB_STATE_PENDING)", self.collect()[1])
 
-    def test_only_real_answers_are_counted(self) -> None:
-        text = {"content": {"parts": [{"text": "{}"}]}}
-        only_thoughts = {"content": {"parts": [{"text": "Let me listen", "thought": True}]}}
+    def test_every_answer_without_ratings_is_named(self) -> None:
         a, b = "a__test_v1__t1", "b__test_v1__t1"
-        folder = self.send()
-        for lines, answered, missing in (
-            ([(a, text), (b, text)], 2, []),
-            ([(a, text), (b, {"finishReason": "SAFETY"})], 1, [b]),
-            ([(a, only_thoughts), (b, text)], 1, [a]),
-            ([(a, text), (a, text)], 1, [b]),
+        fine = {"content": {"parts": [{"text": '{"joy": 5}'}]}}
+        for candidate, label in (
+            ({"content": {"parts": [{"text": "[]"}]}}, "empty"), ({"content": {"parts": [{"text": "{}"}]}}, "empty"),
+            ({"content": {"parts": [{"text": "Let me listen", "thought": True}]}}, "empty"),
+            ({"finishReason": "SAFETY"}, "refused"), (None, "missing"),
         ):
-            output = "".join(json.dumps({"custom_id": name, "response": {"candidates": [candidate]}}) + "\n" for name, candidate in lines)
-            summary = run_experiment.save_run_output(folder, output, "JOB_STATE_SUCCEEDED")
-            info = json.loads((folder / "run_info.json").read_text())
-            with self.subTest(summary):
-                self.assertEqual((info["requests_answered"], info["requests_without_answer"]), (answered, missing))
-        self.assertIn(f"answered more than once: {a}", summary)
+            with self.subTest(label, candidate=candidate):
+                self.setUp()
+                folder = self.send()
+                self.answer(folder, lines=[(b, fine), *([(a, candidate)] if candidate else [])])
+                self.assertIn(f"1 ok, 1 {label} ({a})", self.collect()[1])
+                info = json.loads((folder / "run_info.json").read_text())
+                self.assertEqual((info["results"], info["requests_not_ok"]), ({"ok": 1, label: 1}, {label: [a]}))
+                self.assertEqual([row["result"] for row in self.table()], [label, "ok"])
+
+    def test_a_second_answer_to_one_request_is_named(self) -> None:
+        a, fine = "a__test_v1__t1", {"content": {"parts": [{"text": '{"joy": 5}'}]}}
+        self.answer(self.send(), lines=[(a, fine), (a, fine)])
+        self.assertRegex(self.collect()[1], f"(?s)1 ok, 1 missing.*WARNING: answered more than once: {a}")
+
+    def test_a_problem_with_the_table_does_not_lose_the_answers(self) -> None:
+        folder = self.send()
+        text = self.answer(folder)
+        with mock.patch.object(results_table, "save_table", side_effect=OSError("disk full")):
+            collected, messages = self.collect()
+        self.assertEqual((collected, (folder / "raw_output.jsonl").read_text()), ([EXPERIMENT], text))
+        self.assertRegex(messages, "(?s)WARNING: the results table could not be made: OSError: disk full.*make the table with:\n"
+                         rf"  python cli.py rebuild-results --experiment {EXPERIMENT} --artifacts-root {self.root.resolve()}")
+        self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
+
+    def test_a_gemini_retry_goes_to_the_same_bucket_and_fills_the_table(self) -> None:
+        a, b = "a__test_v1__t1", "b__test_v1__t1"
+        fine = {"content": {"parts": [{"text": '{"joy": 5}'}]}}
+        folder = self.send()
+        with self.assertRaisesRegex(ValueError, "Only a run that has ended"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        self.answer(folder, lines=[(a, fine), (b, {"finishReason": "SAFETY"})])
+        self.collect()
+        refused = type("ClientError", (Exception,), {"code": 400})("no permission")
+        for hours, problem in ((1, refused), (2, OSError("no connection"))):  # Google said no; the upload failed
+            run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+            where = mock.patch.object(self.client, "upload_file", side_effect=problem) if problem is not refused else contextlib.nullcontext()
+            self.gemini.error = refused
+            with where, self.assertRaises(type(problem)), contextlib.redirect_stdout(io.StringIO()):
+                send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=hours))
+        self.gemini.error = None
+        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)  # it was never sent, so this is still the first retry
+        retry = send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=3))
+        first, second = [self.storage.files[f"gemini-batch-runs/{EXPERIMENT}/{name}/native_requests.jsonl"].decode().splitlines()
+                         for name in (folder.name, retry.name)]
+        self.assertEqual(second, first[1:])
+        self.assertEqual([row["result"] for row in self.table()], ["ok", "refused"])
+        self.answer(retry, lines=[(b, fine)], job="jobs/2")
+        self.assertIn(f"(retry of {folder.name}): 1 ok", self.collect()[1])
+        self.assertEqual([(row["result"], row["attempt"], row["first_failure"]) for row in self.table()], [("ok", "1", ""), ("ok", "2", "refused")])
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+
+    def test_a_retry_that_google_may_have_is_not_sent_again_unless_the_user_looked(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        make_job = self.gemini.create
+
+        def lost(**job) -> None:
+            make_job(**job)
+            raise ConnectionError("lost")
+
+        def retry(*options: str) -> str:
+            command = ["cli.py", "retry-run", "--experiment", EXPERIMENT, "--run", folder.name, "--send", *options,
+                       "--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
+            with mock.patch.object(sys, "argv", command), mock.patch.object(cli, "VertexBatchClient", return_value=self.client), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                cli.main()
+            return output.getvalue()
+
+        self.gemini.batches.create = lost
+        with self.assertRaisesRegex(SystemExit, "lost"):
+            retry()
+        self.gemini.batches.create = make_job
+        runs = self.folder / "runs"
+        [name] = [path.name for path in runs.iterdir() if path != folder]
+        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received.*{EXPERIMENT}__{name}\n.*example-project.*--not-at-google {name}"):
+            retry()
+        self.assertEqual(len(self.gemini.jobs), 2)  # the first run, and the one retry
+        (runs / name).rename(runs / f"{MODEL}__1")  # the next one is in the same minute
+        self.gemini.batches.create = lost
+        with self.assertRaisesRegex(SystemExit, "lost"):
+            retry("--not-at-google", f"{MODEL}__1")
+        self.gemini.batches.create = make_job
+        (runs / name).rename(runs / f"{MODEL}__2")
+        # Having looked for the first says nothing about the second.
+        with self.assertRaisesRegex(SystemExit, f"(?s)Look for\n  {EXPERIMENT}__{MODEL}__2\nin .*--not-at-google {MODEL}__1 {MODEL}__2"):
+            retry("--not-at-google", f"{MODEL}__1")
+        self.assertEqual(len(self.gemini.jobs), 3)
+        both = ("--not-at-google", f"{MODEL}__1", f"{MODEL}__2")
+        self.assertIn("Sent.", retry(*both))
+        with self.assertRaisesRegex(SystemExit, "already retried"):
+            retry(*both)
+        self.assertEqual(len(self.gemini.jobs), 4)
+
+    def test_which_errors_prove_that_google_did_not_make_the_job(self) -> None:
+        for code, refused in ((400, True), (403, True), (429, True), (408, False), (499, False), (500, False), (503, False), (None, False)):
+            with self.subTest(code):
+                self.assertEqual(run_experiment.refused_by_google(type("APIError", (Exception,), {"code": code})()), refused)
+
+    def test_the_same_retry_in_two_windows_is_sent_once(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        # Both check before either sends, and a new minute starts in between.
+        first, second = (prepare_retry(EXPERIMENT, folder.name, self.root, self.client) for _ in range(2))
+        make_job = self.gemini.create
+
+        def send(run, minutes: int) -> None:
+            send_run(run, self.client, self.registry, project="p", location="global", now=NOW + timedelta(hours=1, minutes=minutes))
+
+        def meanwhile(**job):
+            with self.assertRaisesRegex(ValueError, r"already retried, in .* \(sending\)"):  # while the first is being sent
+                send(second, 1)
+            return make_job(**job)
+
+        self.gemini.batches.create = meanwhile
+        send(first, 0)
+        with self.assertRaisesRegex(ValueError, "already retried"):  # and afterwards
+            send(second, 2)
+        self.assertEqual(len(self.gemini.jobs), 2)
+        self.assertEqual(len(list((self.folder / "runs").iterdir())), 2)
+
+    def test_a_retry_that_was_killed_while_sending_can_go_on(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        retry = self.folder / "runs" / f"{MODEL}__20260102T0404"
+        record, make_job = [], self.gemini.create
+
+        def remember(**job):
+            record.append((retry / "run_info.json").read_text())
+            return make_job(**job)
+
+        self.gemini.batches.create = remember
+        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        send_run(run, self.client, self.registry, project="p", location="global", now=NOW + timedelta(hours=1))
+        (retry / "run_info.json").write_text(record[0])  # as it is when the computer stops at that moment
+        with self.assertRaisesRegex(ValueError, f"--not-at-google {retry.name}"):
+            prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+        self.assertEqual(len(prepare_retry(EXPERIMENT, folder.name, self.root, self.client, not_at_google=[retry.name]).lines), 1)
 
     def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
         folder = self.send()
         self.answer(folder)
         name = f"{self.gemini.jobs['jobs/1'].dest.gcs_uri.removeprefix('gs://example-bucket/')}/predictions.jsonl"
         self.storage.files[name] = self.storage.files[name].replace(b"joy", "joy\u2028\u0085".encode())
-        self.assertIn("2 of 2 requests answered", self.collect()[1])
+        self.assertIn("2 incomplete", self.collect()[1])  # read as JSON, with another field name
 
     def test_one_problem_job_does_not_stop_the_others(self) -> None:
         first = self.send()

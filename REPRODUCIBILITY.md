@@ -11,6 +11,8 @@ NLP) ask for to where they are recorded. Paths are relative to
 | Settings | None are sent, except that Gemini is asked for a summary of its reasoning. `run_info.json` → `model.settings_sent`, and `model.documented_defaults` with their sources and the date checked. Music Flamingo: `<run>/machine_info.json` → `generation_config`. |
 | Random seeds | None: seeds did not make answers repeatable (`docs/decisions.md`). |
 | Number of runs and variability | `trials` per song in `inputs/`; every trial is its own line. |
+| Failed requests and retries | `results.csv` → `result`, `note`, `first_failure` and `attempt`, with one row for every request; `<run>/run_info.json` → `results` and `requests_not_ok`. Failure rates come from the first attempt. One retry at most (`docs/decisions.md`). |
+| How answers became data | `docs/results-table.md`: the same rules for every model. `results.csv` → `repairs` says what was taken off around an answer, and `raw_answer` holds the original. |
 | Dates and run times | `experiment.json` → `created_at`; `run_info.json` → `started_at`, `job.submitted_at`, `collected_at`; Qwen: `attempts`; Music Flamingo: `machine_info.json`. |
 | Compute | Music Flamingo: GPU, host and Slurm job in `machine_info.json`. Gemini and Qwen: token counts in `raw_output.jsonl`. |
 | Software versions | Music Flamingo: `<run>/environment.txt` (every package) and `machine_info.json`. Qwen: Python and `openai` versions in `run_info.json` → `attempts`. |

@@ -57,6 +57,9 @@ class LocalGpuClient:
     def __init__(self, machine: dict[str, Any] | None = None) -> None:
         self.machine = machine or {}
         self.launcher = self.machine.get("launcher", "")
+        # The open lock on the run folder. The model's program gets it too, so the run counts as running
+        # until that program has ended, even if ours is killed first.
+        self.run_lock: int | None = None
 
     # --- same interface as VertexBatchClient -------------------------------
 
@@ -77,6 +80,7 @@ class LocalGpuClient:
             result = subprocess.run(
                 self.runner_command(output_dir, python), cwd=REPO_DIR,
                 env={**os.environ, "HF_HOME": str(hf_home)} if hf_home else None,
+                pass_fds=() if self.run_lock is None else (self.run_lock,),
             )
             status = "JOB_STATE_SUCCEEDED" if result.returncode == 0 else "JOB_STATE_FAILED"
             job_id = f"local:{output_dir.resolve()}"

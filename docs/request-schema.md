@@ -15,10 +15,9 @@ Each backend's formatter (C14) turns a line into that model's native request,
 using the model's entry in `config/models.yaml`, and writes what was actually
 sent to `native_requests.jsonl`.
 
-Today `requests.jsonl` is already Gemini's batch format, and the Qwen and
-Music Flamingo runners translate *from Gemini's format*
-(`qwen_api.py:151`, `music_flamingo.py:63`). The neutral file removes that
-detour.
+Before 2026-12-18, `requests.jsonl` was Gemini's batch format, and the Qwen and
+Music Flamingo runners translated *from Gemini's format*. The neutral file
+removed that detour.
 
 ## Rules
 
@@ -57,7 +56,7 @@ detour.
 | `variables` | object | `{}` or `{"item": "joy"}` | Template values; become results columns. |
 | `prompt_text_sha256` | str | | SHA-256 of the rendered prompt (today `prompt_text_hash` in `request_metadata.csv`). |
 | `parts` | list | see below | What the model is given, in order. |
-| `response_schema` | object | `{"wonder": "number", …}` | **Not sent to any model** (A2 option A). Used only by the shared extraction step (D20) to check the answer's keys. |
+| `response_schema` | object | `{"wonder": "number", …}` | **Not sent to any model** (A2 option A). Used only to check the answers afterwards: each field and its type (`answers.py`). Each field becomes a column of `results.csv`. |
 | `trial` | int | `1` | Counts from 1 (today `trial_index` counts from 0). Number of trials per song from the audio list's `trials` column (A6). |
 
 ### `parts`
@@ -139,16 +138,19 @@ outputs/
 │       ├── experiment.json                         build record: ID, date, code commit,
 │       │                                           schema_version, checksums, counts, and
 │       │                                           the local audio folder it was built from
+│       ├── results.csv                             the answers of every run, made from raw_output.jsonl
+│       │                                           (docs/results-table.md)
 │       └── runs/                                   one folder per model run
 │           ├── <model_key>__20261218T1500/
 │           │   ├── run_info.json                   model, settings sent, audio location,
-│           │   │                                   checksum check, dates, model served
+│           │   │                                   checksum check, dates, model served, and
+│           │   │                                   what became of the requests
 │           │   ├── machine_info.json               Music Flamingo only: GPU and software used
 │           │   ├── native_requests.jsonl
 │           │   ├── raw_output.jsonl
-│           │   └── normalised.jsonl
+│           │   └── rejected_requests.jsonl         Qwen only, if any: requests that got an error
 │           └── <another model_key>__20261219T0900/
-└── registry/                                       job list (output side, D19-D21)
+└── registry/                                       job list
 ```
 
 - The audio itself is never in the experiment folder: only the list is
@@ -156,7 +158,9 @@ outputs/
 - Run folders carry the run's date and time (UTC), so running a model again
   adds a folder instead of overwriting the first. A run that crashed and
   resumes continues in its own folder.
-- Where the shared results table goes (D20) is decided with the output side.
+- A retry (`retry-run`) is a run folder of its own. Its `run_info.json` names the
+  run it belongs to in `retry_of`, and its `native_requests.jsonl` holds only the
+  requests that were sent again.
 
 Replaces `input_manifest.json`, `prompt_instances.json`,
 `experiment_spec.json` and `request_metadata.csv`: their content is in

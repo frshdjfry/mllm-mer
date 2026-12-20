@@ -125,7 +125,7 @@ class FormatTest(unittest.TestCase):
 
     def test_prompt_variables_cannot_take_results_column_names(self) -> None:
         from prompts import validate_template_variables
-        for name in ("temperature", "file_id", "answer_joy"):
+        for name in ("temperature", "file_id", "answer_joy", "result", "raw_answer"):
             with self.assertRaisesRegex(ValueError, "clash with results columns"):
                 validate_template_variables("Rate {{%s}}" % name, {name: ["joy"]})
         validate_template_variables("Rate {{item}}", {"item": ["joy"]})
