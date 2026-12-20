@@ -71,8 +71,6 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
         with partial_path.open("w", encoding="utf-8") as handle:
             for number, request in enumerate(requests, start=1):
                 print(f"Request {number} of {len(requests)}: {request['custom_id']}", flush=True)
-                if request["temperature"] is not None:
-                    raise ValueError("A temperature was given, but run-experiment leaves every setting to the model.")
                 check_audio(request, checksums[request["custom_id"]])
                 result = answer(request["conversation"])
                 line = {"custom_id": request["custom_id"], "response": {

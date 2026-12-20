@@ -143,5 +143,4 @@ def format_music_flamingo(line: dict[str, Any], model: ModelConfig, audio_path: 
                     "a second, empty audio slot. Remove it."
                 )
             content.append({"type": "text", "text": part["text"]})
-    # temperature null: none is given, so the model's own published settings apply.
-    return {"custom_id": line["request_id"], "conversation": [{"role": "user", "content": content}], "temperature": None}
+    return {"custom_id": line["request_id"], "conversation": [{"role": "user", "content": content}]}
