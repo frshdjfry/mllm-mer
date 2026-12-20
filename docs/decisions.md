@@ -29,7 +29,8 @@ and give the reason.
    wait a few seconds and ask again, up to five times in total, before noting a failure.
 
 An answer that breaks off part-way did get a reply, so rule 1 holds: it is noted as `error` and not
-asked again at once, as it was until now. A problem on our own side, such as an audio file that
+asked again at once, as it was until now. This includes a connection that is lost while Qwen is
+answering. A problem on our own side, such as an audio file that
 changed, still stops the run at once.
 
 **Decision: the retry.** The rule of 2026-12-19 covers every request that is not `ok`. It adds
@@ -38,6 +39,19 @@ once, unchanged, after the run, started on purpose, and never because of a ratin
 `retry-run` takes the settings, the audio folder and the bucket from the first run's own record,
 and refuses if the audio or the request text is no longer the same. A retry that could not be sent
 at all does not count as the one retry.
+
+**Revision (2026-12-20, after an independent review, before any main run).** When a retry goes wrong:
+- **Qwen:** if no request of the retry reached Qwen, because there was no connection, it does not
+  count. If only some did not, those are used up, and stay `error`.
+- **Gemini:** if the connection was lost while the job was being made, Google may have it. Another
+  retry is then refused, until the user has looked at Google's list of jobs and adds
+  `--not-at-google`. If the upload failed or Google refused the job, the retry does not count.
+- **Music Flamingo** cannot continue a run that stopped. The answers the retry did give are used, and
+  `retry-run` can send the others again. Otherwise a time limit would end the retry for good.
+
+Also from that review: `build-requests` refuses a field type other than the four that are checked,
+because an answer of `null` would count as `ok`. `rebuild-results` needs `--experiment` or `--all`,
+because it also makes the old tables again, with the columns of 2026-11-25.
 
 **Why.**
 - Rows made from the list of requests cannot leave out a lost answer silently.

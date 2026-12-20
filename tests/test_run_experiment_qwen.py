@@ -376,6 +376,38 @@ class QwenRunTest(unittest.TestCase):
             self.prepare_retry(folder.name)
         self.assertIn("Retry: ", self.table()[REQUESTS[0]]["note"])
 
+    def test_a_retry_without_a_connection_does_not_count(self) -> None:
+        def offline() -> Exception:
+            error = type("APIConnectionError", (Exception,), {})("Connection error.")
+            error.__cause__ = type("ConnectError", (Exception,), {})("no route")
+            return error
+
+        for trials in (2, 4):  # 4 and 8 requests: the second stops after five failures
+            with self.subTest(trials), mock.patch.object(qwen_api.time, "sleep"):
+                self.setUp()
+                requests = self.many_songs(trials)
+                # Never all in a row, so that the first run ends.
+                self.send(FakeQwen({number: Refused() for number in range(1, len(requests) + 1) if number != 5}))
+                before = self.table()
+                with self.assertRaisesRegex(RunStopped, f"(?s)Nothing was sent.*does not count.*retry-run on {RUN} again"):
+                    send_run(self.prepare_retry(), FakeQwen({number: offline() for number in range(1, 99)}), self.registry, now=LATER)
+                self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])
+                with self.assertRaisesRegex(ValueError, "nothing to resume"):
+                    prepare_resume(EXPERIMENT, RETRY, self.root)
+                self.assertEqual(self.table(), before)
+                folder = send_run(self.prepare_retry(), FakeQwen(), self.registry, now=LATER.replace(day=4))
+                self.assertEqual({row["retry_run_id"] for row in self.table().values() if row["attempt"] == "2"}, {folder.name})
+                self.assertEqual({row["result"] for row in self.table().values()}, {"ok"})
+
+    def test_a_retry_that_may_have_reached_qwen_counts(self) -> None:
+        """No reply, but also no sign that there was no connection."""
+        self.send(FakeQwen({1: Refused()}))
+        silent = type("APITimeoutError", (Exception,), {})("Request timed out.")
+        with mock.patch.object(qwen_api.time, "sleep"):
+            send_run(self.prepare_retry(), FakeQwen({number: silent for number in range(1, 99)}), self.registry, now=LATER)
+        with self.assertRaisesRegex(ValueError, "already retried"):
+            self.prepare_retry()
+
     def test_when_there_is_nothing_to_retry_or_not_yet(self) -> None:
         with self.assertRaisesRegex(ValueError, "No run at"):
             self.prepare_retry()

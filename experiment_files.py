@@ -8,12 +8,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from provenance import sha256_file
 from schemas import write_whole
+
+DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 
 RESULTS = "results.csv"
 # In a run folder:
@@ -43,6 +49,17 @@ def requests_sent(run_folder: Path, info: dict[str, Any], requests: list[dict[st
     with (run_folder / NATIVE_REQUESTS).open(encoding="utf-8") as handle:
         sent = {json.loads(line)["custom_id"] for line in handle}
     return [request for request in requests if request["request_id"] in sent]
+
+
+@contextlib.contextmanager
+def only_one_writer(experiment_folder: Path) -> Iterator[None]:
+    """Other commands wait while one makes the table. Without this, two runs that end together undo each other's rows."""
+    handle = os.open(experiment_folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)
 
 
 def read_json(path: Path) -> dict[str, Any]:

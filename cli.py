@@ -7,11 +7,11 @@ from pathlib import Path
 import qwen_api
 from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
+from experiment_files import DEFAULT_ARTIFACTS_ROOT
 from local_backend import LocalGpuClient, load_machine_config
 from model_config import load_model
 from results_table import summarise_run
 from run_experiment import (
-    DEFAULT_ARTIFACTS_ROOT,
     DEFAULT_REGISTRY_PATH,
     PreparedRun,
     RunStopped,
@@ -81,6 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     retry_parser.add_argument("--experiment", required=True, help="Experiment name")
     retry_parser.add_argument("--run", required=True, help="Run name, e.g. qwen3.8-omni-flash__20261218T1500")
+    retry_parser.add_argument(
+        "--not-at-google", action="store_true",
+        help="[Gemini] You looked, and an earlier retry whose sending failed is not among Google's batch jobs",
+    )
     retry_parser.add_argument("--send", action="store_true", help="Really send them. Without it, nothing is sent")
     add_shared_args(retry_parser)
 
@@ -91,7 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
         "rebuild-results",
         help="Make the results tables again from the saved raw answers, which are only read.",
     )
-    rebuild_parser.add_argument("--experiment", help="Only this experiment (default: all)")
+    which = rebuild_parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--experiment", help="Only this experiment")
+    which.add_argument("--all", action="store_true", help="Every experiment. Also writes the tables from before 2026-12-18 again, "
+                       "with the columns described in the README")
     add_shared_args(rebuild_parser)
 
     return parser
@@ -170,7 +177,8 @@ def retry_command_line(args: argparse.Namespace) -> None:
             client = connect_to_qwen()
         else:
             client = LocalGpuClient(info["machine_config"])
-        show_and_send(prepare_retry(args.experiment, args.run, args.artifacts_root, client), client, args, project, location)
+        run = prepare_retry(args.experiment, args.run, args.artifacts_root, client, not_at_google=args.not_at_google)
+        show_and_send(run, client, args, project, location)
     except RunStopped as error:
         raise SystemExit(str(error)) from error
     except (ValueError, OSError) as error:

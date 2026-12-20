@@ -14,7 +14,8 @@ The API key and endpoint come from the environment or a `.env` file in this fold
 When a request fails (docs/decisions.md, 2026-12-20):
 1. It is noted in rejected_requests.jsonl, whatever the reason, and the run goes on.
 2. Five failed requests in a row stop the run.
-3. Only if there was no reply at all do we wait a few seconds and ask again first.
+3. Only if there was no reply at all do we wait a few seconds and ask again first. An answer that
+   broke off is a reply.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -135,11 +136,15 @@ class IncompleteAnswer(Exception):
 
 
 def collect_stream(chunks) -> dict[str, Any]:
-    """Join a streamed answer into one record: text, reasoning (if any), model, usage, finish reason."""
+    """Join a streamed answer into one record: text, reasoning (if any), model, usage, finish reason.
+
+    The openai package gives the same error for a connection lost during an answer as for no connection
+    at all. Only here can we tell them apart, so the first becomes an IncompleteAnswer.
+    """
     text: list[str] = []
     reasoning: list[str] = []
     result: dict[str, Any] = {"id": "", "model": "", "finish_reason": "", "usage": {}}
-    for chunk in chunks:
+    for chunk in until_it_breaks_off(chunks):
         result["id"] = result["id"] or getattr(chunk, "id", "") or ""
         result["model"] = getattr(chunk, "model", "") or result["model"]
         usage = getattr(chunk, "usage", None)
@@ -160,6 +165,18 @@ def collect_stream(chunks) -> dict[str, Any]:
     return result
 
 
+def until_it_breaks_off(chunks: Iterable[Any]) -> Iterator[Any]:
+    started = False
+    try:
+        for chunk in chunks:
+            started = True
+            yield chunk
+    except Exception as error:
+        if started and no_reply(error):
+            raise IncompleteAnswer(f"The answer broke off before the model finished: {error}") from error
+        raise
+
+
 class TooManyFailures(Exception):
     """Several requests in a row failed, which points to the account or the connection, not to the songs."""
 
@@ -172,6 +189,11 @@ def no_reply(error: BaseException) -> bool:
     return type(error).__name__ in {"APIConnectionError", "APITimeoutError"}
 
 
+def never_connected(error: BaseException) -> bool:
+    """Did the request certainly not reach Qwen? The openai package keeps the reason as the error's cause."""
+    return no_reply(error) and type(error.__cause__).__name__ in {"ConnectError", "ConnectTimeout"}
+
+
 def describe_error(error: BaseException) -> str:
     """The message, with the reply's body if the message leaves it out (it can be just "Error code: 400")."""
     message, body = str(error), str(getattr(error, "body", None) or "")
@@ -179,11 +201,15 @@ def describe_error(error: BaseException) -> str:
 
 
 def call_with_retries(call: CallFn, kwargs: dict[str, Any], sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
+    """Ask, and ask again if there was no reply. The error raised says in never_reached if no attempt reached Qwen."""
+    never_reached = True
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return call(kwargs)
         except Exception as error:  # noqa: BLE001 - raised again unless there was no reply
+            never_reached = never_reached and never_connected(error)
             if attempt == MAX_ATTEMPTS or not no_reply(error):
+                error.never_reached = never_reached
                 raise
             (sleep or time.sleep)(min(60.0, 2.0 ** attempt))
     raise AssertionError("unreachable")
@@ -269,10 +295,19 @@ def failed_ids(rejected_path: Path) -> set[str]:
     return {json.loads(line)["custom_id"] for line in rejected_path.read_text(encoding="utf-8").split("\n") if line.strip()}
 
 
+def nothing_reached_qwen(partial_path: Path, rejected_path: Path) -> bool:
+    """Did every request of this run fail without a connection?"""
+    if answered_ids(partial_path)[0] or not rejected_path.is_file():
+        return False
+    failures = [json.loads(line) for line in rejected_path.read_text(encoding="utf-8").split("\n") if line.strip()]
+    return bool(failures) and all(failure.get("never_reached") for failure in failures)
+
+
 def log_failure(path: Path, custom_id: str, error: BaseException) -> None:
     with path.open("a", encoding="utf-8") as handle:
         record = {"custom_id": custom_id, "status_code": getattr(error, "status_code", None),
-                  "error": hide_key(describe_error(error)), "at": utc_now_iso()}
+                  "error": hide_key(describe_error(error)), "at": utc_now_iso(),
+                  **({"never_reached": True} if getattr(error, "never_reached", False) else {})}
         handle.write(json.dumps(record) + "\n")
     print(f"  Failed: {record['error']}", file=sys.stderr)
 

@@ -6,6 +6,7 @@ No GPU, no Slurm and no model: each is replaced by a fake.
 from __future__ import annotations
 
 import contextlib
+import csv
 import hashlib
 import io
 import json
@@ -25,6 +26,7 @@ sys.path.insert(0, str(REPO))
 import cli  # noqa: E402
 import local_backend  # noqa: E402
 import music_flamingo  # noqa: E402
+import results_table  # noqa: E402
 from collect import run_collect_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
 from local_backend import LocalGpuClient, load_machine_config  # noqa: E402
@@ -157,6 +159,52 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertIn("will probably answer the same again", describe_run(run))
         self.assertEqual([line["custom_id"] for line in run.native_requests], ["a__test_v1__t1"])
         self.assertEqual(self.info()["machine_config"], load_machine_config(self.local_config))
+
+    def retry(self, number: int, run) -> Path:
+        """Send a retry of the first run, with run in place of the model. Returns its folder."""
+        first, now = self.experiment / "runs" / f"{MODEL}__20260102T0304", NOW.replace(day=2 + number)
+        self.run_folder = first.with_name(f"{MODEL}__{now:%Y%m%dT%H%M}")  # where run_model writes
+        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess)
+        with mock.patch.object(local_backend, "subprocess", fake):
+            send_run(prepare_retry(EXPERIMENT, first.name, self.root), LocalGpuClient(self.info_of(first)["machine_config"]), self.registry, now=now)
+        return self.run_folder
+
+    @staticmethod
+    def info_of(folder: Path) -> dict:
+        return json.loads((folder / "run_info.json").read_text())
+
+    def rows(self) -> list[tuple[str, ...]]:
+        with (self.experiment / "results.csv").open(encoding="utf-8", newline="") as handle:
+            return [(row["result"], row["attempt"], row["first_failure"], row["retry_run_id"]) for row in csv.DictReader(handle)]
+
+    def test_a_retry_that_stops_part_way_is_used_and_the_rest_can_be_sent_again(self) -> None:
+        def failing(command, cwd, env):
+            answers = iter([fake_answer])
+            with contextlib.suppress(StopIteration, RuntimeError):
+                self.run_model(lambda conversation: next(answers)(conversation))
+            return subprocess.CompletedProcess(command, 1)
+
+        def interrupted(command, cwd, env):
+            failing(command, cwd, env)
+            raise KeyboardInterrupt
+
+        for stops in (failing, interrupted):
+            with self.subTest(stops.__name__):
+                self.setUp()
+                self.send(self.local_config, self.run_here(lambda conversation: {"text": "[]", "output_tokens": 1, "finish_reason": "STOP"}))
+                with self.assertRaisesRegex(RunStopped, "(?s)1 of 2 answers.*retry-run on .*T0304 again"):
+                    self.retry(1, stops)
+                stopped = self.run_folder
+                partial = stopped / "raw_output.jsonl.partial"
+                partial.write_text(partial.read_text() + '{"custom_id": "b__te')  # stopped while writing
+                self.assertEqual(self.rows(), [("ok", "2", "empty", stopped.name), ("empty", "1", "empty", "")])
+                self.assertRegex(results_table.describe_result(stopped), "1 ok. It stopped part-way .*send the 1 requests")
+                second = self.retry(2, self.run_here(fake_answer))
+                sent = [json.loads(line)["custom_id"] for line in (second / "native_requests.jsonl").read_text().splitlines()]
+                self.assertEqual(sent, ["b__test_v1__t1"])  # not the one that was answered
+                self.assertEqual(self.rows(), [("ok", "2", "empty", stopped.name), ("ok", "2", "empty", second.name)])
+                with self.assertRaisesRegex(ValueError, "already retried"):
+                    self.retry(3, self.run_here(fake_answer))
 
     def test_a_failed_run_says_where_the_reason_is(self) -> None:
         answers = iter([fake_answer, None])

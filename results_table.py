@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import shlex
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -25,11 +26,15 @@ from pathlib import Path
 from typing import Any
 
 from answers import Answer, read_answer, read_failure
-from experiment_files import PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, read_json, requests_sent, save_json
+from experiment_files import (
+    DEFAULT_ARTIFACTS_ROOT, PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, only_one_writer, read_json,
+    requests_sent, save_json,
+)
 from qwen_api import REJECTED_FILENAME
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
+INTERRUPTED = "interrupted"  # Ctrl-C while Music Flamingo was answering on this computer
 
 
 @dataclass(frozen=True)
@@ -61,15 +66,26 @@ def describe_result(run_folder: Path) -> str:
         return f"{run_folder.name}: LEFT OUT of the table: {unfinished}"
     if "results" not in info:
         return (f"{run_folder.name}: not in the table yet. Its answers are saved in {run_folder}; "
-                "make the table with rebuild-results")
+                f"make the table with:\n  {rebuild_command(run_folder.parent.parent)}")
     name = run_folder.name + (f" (retry of {info['retry_of']})" if info.get("retry_of") else "")
     counts = ", ".join(f"{count} {label}" + (f" ({first_few(info['requests_not_ok'][label])})" if label != "ok" else "")
                        for label, count in info["results"].items())
     ended = "" if info["status"] == "JOB_STATE_SUCCEEDED" else f". The job ended with {info['status']}"
+    if is_stopped_retry(run_folder, info):
+        unanswered = info["requests"] - sum(info["results"].values())
+        ended = f". It stopped part-way ({info['status']}); retry-run can send the {unanswered} requests without an answer again"
     twice, unknown = info["requests_answered_twice"], info["answers_to_no_request"]
     return (f"{name}: {counts}{ended}"
             + (f"\n  WARNING: answered more than once: {first_few(twice)}" if twice else "")
             + (f"\n  WARNING: answers that belong to no request: {first_few(unknown)}" if unknown else ""))
+
+
+def rebuild_command(experiment_folder: Path) -> str:
+    """The command for this experiment only. Without --experiment, the tables of every old experiment would be made again too."""
+    command = ["python", "cli.py", "rebuild-results", "--experiment", experiment_folder.name]
+    if experiment_folder.parent.resolve() != DEFAULT_ARTIFACTS_ROOT.resolve():
+        command += ["--artifacts-root", str(experiment_folder.parent.resolve())]
+    return shlex.join(command)
 
 
 def summarise_run(run_folder: Path) -> str:
@@ -80,30 +96,40 @@ def summarise_run(run_folder: Path) -> str:
 
 def build_results_table(experiment_folder: Path) -> tuple[bool, str]:
     """Write results.csv from every run that has ended. Returns whether there was one, and a summary to show."""
+    with only_one_writer(experiment_folder):
+        return write_results_table(experiment_folder)
+
+
+def write_results_table(experiment_folder: Path) -> tuple[bool, str]:
     _, _, requests = load_experiment(experiment_folder.name, experiment_folder.parent)
     runs = [(path.parent, read_json(path)) for path in (experiment_folder / "runs").glob(f"*/{RUN_INFO}")]
     runs.sort(key=lambda run: (run[1]["started_at"], run[0].name))
     ended = [(folder, info, read_run(folder, info, requests_sent(folder, info, requests)))
              for folder, info in runs if not why_unfinished(folder, info)]
-    # A retry has no rows of its own: it fills in the rows of the run it belongs to.
-    retries = {info["retry_of"]: (info["run_id"], answers) for _, info, answers in ended if info.get("retry_of")}
+    # A retry has no rows of its own: it fills in the rows of the run it belongs to. Each request is in one
+    # retry at most, but a run can have two: the second sends what a stopped retry did not get to.
+    second_answers: dict[tuple[str, str], tuple[Answer, str]] = {}
+    for _, info, answers in ended:
+        if info.get("retry_of"):
+            for request_id, answer in answers.by_request.items():
+                second_answers.setdefault((info["retry_of"], request_id), (answer, info["run_id"]))
     rows = []
     for _, info, answers in ended:
         if not info.get("retry_of"):
-            retry_id, second_answers = retries.pop(info["run_id"], ("", None))
             for request in requests:
-                first = answers.by_request[request["request_id"]]
-                second = second_answers.by_request.get(request["request_id"]) if second_answers else None
-                rows.append(make_row(request, info, first, second, retry_id))
+                second, retry_id = second_answers.get((info["run_id"], request["request_id"]), (None, ""))
+                rows.append(make_row(request, info, answers.by_request[request["request_id"]], second, retry_id))
     if rows:
         save_table(rows, requests, experiment_folder / RESULTS)
     for folder, info, answers in ended:
-        counted = {**info, **count_results(answers)}
-        if counted != info:
+        now = read_json(folder / RUN_INFO)  # its own command may have added to it since
+        counted = {**now, **count_results(answers)}
+        if counted != now:
             save_json(counted, folder / RUN_INFO)
     first_line = f"{experiment_folder / RESULTS}: {len(rows)} rows" if rows else f"{experiment_folder.name}: no table, because no run has ended"
-    alone = [f"  WARNING: {retry_id} is a retry of {run_id}, which is not in the table, so its answers are not either"
-             for run_id, (retry_id, _) in retries.items()]
+    first_runs = {info["run_id"] for _, info, _ in ended if not info.get("retry_of")}
+    alone = [f"  WARNING: {info['run_id']} is a retry of {info['retry_of']}, which is not in the table, so its answers are not either"
+             for _, info, _ in ended if info.get("retry_of") and info["retry_of"] not in first_runs]
     return bool(rows), "\n".join([first_line, *(f"  {describe_result(folder)}" for folder, _ in runs), *alone])
 
 
@@ -121,7 +147,9 @@ def count_results(answers: RunAnswers) -> dict[str, Any]:
 
 
 def why_unfinished(folder: Path, info: dict[str, Any]) -> str:
-    """"" for a run that has ended."""
+    """"" for a run that has ended, and for a stopped retry, whose answers so far are used."""
+    if is_stopped_retry(folder, info):
+        return ""
     if info["status"] not in ENDED:
         return f"it has not ended or was not collected ({info['status']})"
     if (folder / PARTIAL_OUTPUT).exists():  # e.g. Music Flamingo ran out of time
@@ -129,8 +157,22 @@ def why_unfinished(folder: Path, info: dict[str, Any]) -> str:
     return ""
 
 
+def is_stopped_retry(folder: Path, info: dict[str, Any]) -> bool:
+    """A Music Flamingo retry that ended before its last request. It cannot be continued.
+
+    So its answers so far are used, and prepare_retry sends the other requests again.
+    """
+    return (bool(info.get("retry_of")) and info["model"].get("backend") == "music-flamingo"
+            and info["status"] in {*ENDED, INTERRUPTED} and not (folder / RAW_OUTPUT).exists())
+
+
 def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]]) -> RunAnswers:
-    lines = lines_by_request(folder / RAW_OUTPUT)
+    """What became of these requests. Of a stopped retry, only those it answered."""
+    if is_stopped_retry(folder, info):
+        lines = lines_by_request(folder / PARTIAL_OUTPUT, unfinished=True)
+        requests = [request for request in requests if request["request_id"] in lines]
+    else:
+        lines = lines_by_request(folder / RAW_OUTPUT)
     failures = lines_by_request(folder / REJECTED_FILENAME)
     answers = {}
     for request in requests:
@@ -145,14 +187,22 @@ def read_run(folder: Path, info: dict[str, Any], requests: list[dict[str, Any]])
                       unknown=sorted((lines.keys() | failures.keys()) - answers.keys()))
 
 
-def lines_by_request(path: Path) -> dict[str, list[dict[str, Any]]]:
-    """The lines of a JSONL file, by request ID. Empty if there is no such file."""
+def lines_by_request(path: Path, unfinished: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """The lines of a JSONL file, by request ID. Empty if there is no such file.
+
+    unfinished: the last line may be half written, and is then left out.
+    """
     found: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if path.is_file():
         # Only "\n" ends a line: splitlines() would also split at rare characters inside an answer.
-        for line in path.read_text(encoding="utf-8").split("\n"):
-            if line.strip():
+        lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+        for number, line in enumerate(lines, start=1):
+            try:
                 record = json.loads(line)
+            except json.JSONDecodeError:
+                if not unfinished or number < len(lines):
+                    raise
+            else:
                 found[str(record.get("custom_id"))].append(record)
     return dict(found)
 
@@ -215,7 +265,8 @@ def save_table(rows: list[dict[str, Any]], requests: list[dict[str, Any]], path:
     writer = csv.DictWriter(text, [*REQUEST_COLUMNS, *variables, *RUN_COLUMNS, *ANSWER_COLUMNS, *fields, *LAST_COLUMNS])
     writer.writeheader()
     writer.writerows(rows)
-    write_whole(path, text.getvalue())
+    # Half an emoji code ("\ud83d") is allowed in JSON but not in a text file, so it is written out as those six characters.
+    write_whole(path, text.getvalue().encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def first_few(ids: list[str]) -> str:

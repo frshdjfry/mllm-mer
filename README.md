@@ -74,7 +74,7 @@ or a template asked once per value ([example](examples/templated_emotion_prompt.
 
 - **Ask for JSON, and name the answer's fields, in the prompt text.** `response_schema` is not
   sent to any model. It lists each field with its type (`number`, `integer`, `string` or
-  `boolean`), to check the answers afterwards. Each field becomes a column of the results table.
+  `boolean`; no other type is accepted), to check the answers afterwards. Each field becomes a column of the results table.
 - `audio_position: before` (default) or `after` the prompt text. Music Flamingo always gets
   the audio first, so it refuses `after`.
 - `text_position: before` (default) or `after`: the same for transcriptions.
@@ -182,6 +182,10 @@ them once more, with the same audio, prompt and settings. For Gemini and Slurm, 
 - **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
   how the first one failed (`first_failure`). Count failure rates from `first_failure`.
 - **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
+- **If a Gemini retry loses the connection while it is being sent,** Google may still have it. The
+  command then says which job to look for, and needs `--not-at-google` if it is not there.
+- **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
+  run again for the others.
 - **Music Flamingo** does not answer at random by default, so it will probably answer the same.
 
 ## What is saved
@@ -232,7 +236,9 @@ collected, and rebuilt from the saved raw answers (which are only read):
 python cli.py rebuild-results --experiment <name>
 ```
 
-Without `--experiment`, every table is made again, old and new.
+With `--all` instead of `--experiment`, every table is made again, old and new. Old tables from before
+2026-11-25 then get other column names (`answer_wonder` instead of `wonder`), so copy them first if you
+still use them.
 
 Their folders hold `input_manifest.json`, `experiment_spec.json`, `prompt_instances.json`,
 `requests.jsonl`, `request_metadata.csv` and `results/`, with the table in

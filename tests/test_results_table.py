@@ -10,12 +10,16 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+import cli  # noqa: E402
+import results_table  # noqa: E402
 from collect import run_rebuild_results  # noqa: E402
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS  # noqa: E402
 
@@ -215,6 +219,53 @@ class ResultsTableTest(unittest.TestCase):
         self.run_of("m", [gemini(request_id, text) for request_id, text in zip(IDS, texts, strict=True)])
         self.assertEqual([row["raw_answer"] for row in self.table()], texts)
 
+    def test_one_odd_answer_never_keeps_the_others_out_of_the_table(self) -> None:
+        self.make()
+        half_an_emoji = json.dumps({"joy": 2, "why": "\ud83d"})
+        # At every depth: reading and writing must give up at the same one, or writing the table would fail.
+        for depth in (10, *range(900, 1010, 5), 3000):
+            deep = '{"joy": 1, "more": ' + "[" * depth + "]" * depth + "}"
+            shutil.rmtree(self.folder / "runs")
+            (self.folder / "runs").mkdir()
+            self.run_of("m", [gemini(IDS[0], deep), gemini(IDS[1], half_an_emoji), gemini(IDS[2], '{"joy": 3}')])
+            rows = self.table()
+            self.assertEqual([(row["result"], row["joy"]) for row in rows[1:]], [("ok", "2"), ("ok", "3")], depth)
+            self.assertEqual(rows[0]["result"], "ok" if depth == 10 else rows[0]["result"])
+        self.assertEqual(rows[0]["result"], "unexpected")
+        self.assertEqual(json.loads(rows[1]["extra_fields"]), {"why": "\ud83d"})
+
+    def test_one_problem_experiment_does_not_stop_the_others(self) -> None:
+        for name in (NAME, "other"):
+            self.make(name=name)
+            self.run_of("m", [], name=name)
+        real = results_table.read_run
+        with mock.patch.object(results_table, "read_run", lambda folder, *rest: 1 / 0 if NAME in str(folder) else real(folder, *rest)):
+            made, messages = self.build()
+        self.assertEqual(made, ["other"])
+        self.assertIn(f"Could not make the table of {NAME}: ZeroDivisionError", messages)
+
+    def test_two_runs_that_end_together_are_both_in_the_table(self) -> None:
+        self.make()
+        answers = [gemini(request_id, '{"joy": 1}') for request_id in IDS]
+        self.run_of("first", answers)
+        second = self.run_of("second", answers, status="running", started="2026-01-03")
+        real, others = results_table.save_table, []
+
+        def while_the_second_ends(*arguments) -> None:
+            if not others:
+                info = json.loads((second / "run_info.json").read_text())
+                (second / "run_info.json").write_text(json.dumps({**info, "status": "JOB_STATE_SUCCEEDED"}))
+                others.append(threading.Thread(target=results_table.update_table, args=(second,)))
+                others[0].start()
+                others[0].join(timeout=0.3)  # it has to wait for us
+            real(*arguments)
+
+        with mock.patch.object(results_table, "save_table", while_the_second_ends):
+            results_table.build_results_table(self.folder)
+            others[0].join(timeout=10)
+        with (self.folder / "results.csv").open(encoding="utf-8", newline="") as handle:
+            self.assertEqual({row["model"] for row in csv.DictReader(handle)}, {"first", "second"})
+
     # --- the command --------------------------------------------------------------------
 
     def test_only_the_table_and_the_counts_are_written_and_the_same_each_time(self) -> None:
@@ -230,6 +281,18 @@ class ResultsTableTest(unittest.TestCase):
                                 "requests_answered_twice": [], "answers_to_no_request": []})
         self.build()
         self.assertEqual({path: path.read_bytes() for path in after}, after)
+
+    def test_every_experiment_only_when_asked(self) -> None:
+        """It would also write the tables of the old experiments again, with other columns."""
+        self.make()
+        self.run_of("m", [])
+        where = ["--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
+        for choice, made in (([], False), (["--all"], True)):
+            with mock.patch.object(sys, "argv", ["cli.py", "rebuild-results", *choice, *where]), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with contextlib.nullcontext() if made else self.assertRaises(SystemExit):
+                    cli.main()
+            self.assertEqual((self.folder / "results.csv").is_file(), made)
 
     def test_one_experiment(self) -> None:
         for name in (NAME, "other"):

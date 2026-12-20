@@ -132,6 +132,8 @@ def read_json(text: str) -> tuple[Any, str]:
         content = json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
     except json.JSONDecodeError:
         raise ValueError("not JSON, or other text around it") from None
+    except RecursionError:  # e.g. a model that repeats "[" until its length limit
+        raise ValueError("too many brackets inside each other to read") from None
     if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
         content = content[0]
         repairs.append("list")
@@ -164,7 +166,7 @@ def check_fields(fields: dict[str, Any], response_schema: dict[str, Any]) -> str
 
 
 def has_type(value: Any, kind: Any) -> bool:
-    """Only the four types in docs/results-table.md are checked."""
+    """Only the four types in docs/results-table.md are checked; prompts.py refuses any other."""
     if kind in ("number", "integer"):
         if isinstance(value, float):  # 1e999 is valid JSON, but becomes infinity
             return math.isfinite(value) and (kind == "number" or value.is_integer())

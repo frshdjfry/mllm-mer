@@ -106,6 +106,11 @@ class LabelTest(unittest.TestCase):
                            ("7", "JSON, but not an object with fields")):
             self.assertEqual(self.check(text, "unexpected", note).values, {})
 
+    def test_a_model_that_repeats_a_bracket(self) -> None:
+        for text in ("[" * 100_000, '{"a":' * 100_000):
+            self.check(text, "cut_off", "Length limit reached (MAX_TOKENS)", finish_reason="MAX_TOKENS")
+            self.check(text, "unexpected", "too many brackets inside each other to read")
+
     def test_cut_off_at_the_length_limit(self) -> None:
         for reason in ("MAX_TOKENS", "length"):
             for text in ('{"joy": ', ""):

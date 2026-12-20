@@ -254,7 +254,7 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()) as output:
             self.send()
         info = json.loads((self.folder / f"runs/{MODEL}__20260102T0304/run_info.json").read_text())
-        self.assertEqual((info["status"], info["error"]), ("sending failed", "ConnectionError: lost"))
+        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT, "ConnectionError: lost"))
         self.assertIn("before sending again", output.getvalue())
         self.assertFalse(self.registry.exists())
 
@@ -336,7 +336,8 @@ class RunExperimentTest(unittest.TestCase):
         with mock.patch.object(results_table, "save_table", side_effect=OSError("disk full")):
             collected, messages = self.collect()
         self.assertEqual((collected, (folder / "raw_output.jsonl").read_text()), ([EXPERIMENT], text))
-        self.assertRegex(messages, "(?s)WARNING: the results table could not be made: OSError: disk full.*make the table with rebuild-results")
+        self.assertRegex(messages, "(?s)WARNING: the results table could not be made: OSError: disk full.*make the table with:\n"
+                         rf"  python cli.py rebuild-results --experiment {EXPERIMENT} --artifacts-root {self.root.resolve()}")
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
 
     def test_a_gemini_retry_goes_to_the_same_bucket_and_fills_the_table(self) -> None:
@@ -347,13 +348,16 @@ class RunExperimentTest(unittest.TestCase):
             prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
         self.answer(folder, lines=[(a, fine), (b, {"finishReason": "SAFETY"})])
         self.collect()
-        run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
-        self.gemini.error = ConnectionError("lost")
-        with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()):
-            send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=1))
+        refused = type("ClientError", (Exception,), {"code": 400})("no permission")
+        for hours, problem in ((1, refused), (2, OSError("no connection"))):  # Google said no; the upload failed
+            run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+            where = mock.patch.object(self.client, "upload_file", side_effect=problem) if problem is not refused else contextlib.nullcontext()
+            self.gemini.error = refused
+            with where, self.assertRaises(type(problem)), contextlib.redirect_stdout(io.StringIO()):
+                send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=hours))
         self.gemini.error = None
         run = prepare_retry(EXPERIMENT, folder.name, self.root, self.client)  # it was never sent, so this is still the first retry
-        retry = send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=2))
+        retry = send_run(run, self.client, self.registry, project="example-project", location="global", now=NOW + timedelta(hours=3))
         first, second = [self.storage.files[f"gemini-batch-runs/{EXPERIMENT}/{name}/native_requests.jsonl"].decode().splitlines()
                          for name in (folder.name, retry.name)]
         self.assertEqual(second, first[1:])
@@ -363,6 +367,38 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual([(row["result"], row["attempt"], row["first_failure"]) for row in self.table()], [("ok", "1", ""), ("ok", "2", "refused")])
         with self.assertRaisesRegex(ValueError, "already retried"):
             prepare_retry(EXPERIMENT, folder.name, self.root, self.client)
+
+    def test_a_retry_that_google_may_have_is_not_sent_again_unless_the_user_looked(self) -> None:
+        folder = self.send()
+        self.answer(folder, count=1)
+        self.collect()
+        make_job = self.gemini.create
+
+        def lost(**job) -> None:
+            make_job(**job)
+            raise ConnectionError("lost")
+
+        def retry(*options: str) -> str:
+            command = ["cli.py", "retry-run", "--experiment", EXPERIMENT, "--run", folder.name, "--send", *options,
+                       "--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
+            with mock.patch.object(sys, "argv", command), mock.patch.object(cli, "VertexBatchClient", return_value=self.client), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                cli.main()
+            return output.getvalue()
+
+        self.gemini.batches.create = lost
+        with self.assertRaisesRegex(SystemExit, "lost"):
+            retry()
+        self.gemini.batches.create = make_job
+        [name] = [path.name for path in (self.folder / "runs").iterdir() if path != folder]
+        with self.assertRaisesRegex(SystemExit, rf"(?s)Google may have received it.*{EXPERIMENT}__{name}.*example-project.*--not-at-google"):
+            retry()
+        self.assertEqual(len(self.gemini.jobs), 2)  # the first run, and the one retry
+        (self.folder / "runs" / name).rename(self.folder / "runs" / f"{MODEL}__earlier")  # the next one is in the same minute
+        self.assertIn("Sent.", retry("--not-at-google"))
+        with self.assertRaisesRegex(SystemExit, "already retried"):
+            retry("--not-at-google")
+        self.assertEqual(len(self.gemini.jobs), 3)
 
     def test_an_unusual_line_separator_inside_an_answer_is_kept(self) -> None:
         folder = self.send()

@@ -36,7 +36,7 @@ and no code tries to rescue it. If one kind becomes common, we decide on one rul
 model and add it here.
 
 **Types.** `number` is any number, `integer` a whole number, `string` text, `boolean` true or
-false. Any other type is not checked. A number written as text (`"71"`) is the wrong type: it is
+false. `build-requests` refuses any other type. A number written as text (`"71"`) is the wrong type: it is
 kept as it is and the row is `incomplete`. Whether a number is inside the scale (e.g. 0 to 100)
 is not checked here; that belongs in lalm-mer-bench.
 
@@ -119,6 +119,9 @@ A request that is not `ok` may be sent once more, unchanged, after the whole run
 with the run it belongs to. It has no rows of its own: once it has ended, it fills in the rows of
 the first run. A first answer that is `ok` is never replaced.
 
+A Music Flamingo retry that stopped part-way cannot be continued. The answers it gave are used, and
+`retry-run` sends only the others again. So one run can have two retries, but never two for one request.
+
 | Column | Meaning |
 |---|---|
 | `attempt` | Which attempt the row shows: 1, or 2 if the first was not `ok` and the second was. |
@@ -140,4 +143,5 @@ or the job, not about how the model answered.
 
 ## Tables made before 2026-12-18
 
-These have other columns, described in the README, and stay as they are.
+These have other columns, described in the README, and stay as they are, unless you make them again
+with `rebuild-results --experiment <experiment>` or `--all`.

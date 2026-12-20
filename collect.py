@@ -117,17 +117,17 @@ def run_rebuild_results(registry_path: Path, local_artifacts_root: Path, only: s
 
     only: the name of one experiment; without it, all of them. Returns the names of those that now have a table.
     """
-    if only and not (local_artifacts_root / only).is_dir():
+    if only is not None and not (local_artifacts_root / only).is_dir():
         raise ValueError(f"No experiment at {local_artifacts_root / only}")
     rebuilt: list[str] = []
     # Experiments made with build-requests: results.csv, with every run in it.
     for path in sorted(local_artifacts_root.glob("*/experiment.json")):
         name = path.parent.name
-        if (only and name != only) or not (path.parent / "runs").is_dir():
+        if (only is not None and name != only) or not (path.parent / "runs").is_dir():
             continue
         try:
             has_table, summary = build_results_table(path.parent)
-        except (ValueError, KeyError, OSError) as error:  # one problem must not keep the others from being made
+        except Exception as error:  # noqa: BLE001 - one problem must not keep the others from being made
             print(f"Could not make the table of {name}: {type(error).__name__}: {error}", file=sys.stderr)
             continue
         print(summary, file=sys.stderr)
@@ -135,7 +135,7 @@ def run_rebuild_results(registry_path: Path, local_artifacts_root: Path, only: s
             rebuilt.append(name)
     # Experiments from before 2026-12-18: the older tables, as they were.
     for record in read_registry(registry_path):
-        if only and record.experiment_id != only:
+        if only is not None and record.experiment_id != only:
             continue
         raw_output_path = local_artifacts_root / record.experiment_id / "results" / RAW_OUTPUT_FILENAME
         if record.result_collected != "true" or not raw_output_path.is_file():

@@ -33,6 +33,19 @@ class PromptSpecTest(unittest.TestCase):
             with self.subTest(variables), self.assertRaisesRegex(ValueError, message):
                 self.prompts(kind, variables)
 
+    def test_only_the_four_types_are_accepted(self) -> None:
+        """With any other type, null or "n/a" would count as a good answer."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "prompt.yaml"
+            start = "prompt_id: p\nkind: simple\nprompt_text: Rate joy\nresponse_schema:\n  why: string\n  joy: "
+            for kind in ("number", "integer", "boolean"):
+                path.write_text(start + kind)
+                load_prompt_spec(path)
+            for kind in ("float", "Number", "nubmer", "[number]", "{type: number}", ""):
+                path.write_text(start + kind)
+                with self.subTest(kind), self.assertRaisesRegex(ValueError, "number, integer, string, boolean, not joy: "):
+                    load_prompt_spec(path)
+
 
 if __name__ == "__main__":
     unittest.main()

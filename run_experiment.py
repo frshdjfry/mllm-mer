@@ -43,19 +43,21 @@ from pathlib import Path
 from typing import Any
 
 import qwen_api
-from experiment_files import NATIVE_REQUESTS, PARTIAL_OUTPUT, RAW_OUTPUT, RUN_INFO, load_experiment, read_json, requests_sent, save_json
+from experiment_files import (
+    DEFAULT_ARTIFACTS_ROOT, NATIVE_REQUESTS, PARTIAL_OUTPUT, RAW_OUTPUT, RUN_INFO, load_experiment, only_one_writer, read_json,
+    requests_sent, save_json,
+)
 from formatters import format_request
 from local_backend import LocalGpuClient
 from model_config import ModelConfig, load_model
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
 from registry import append_registry_record, check_registry, mark_job_collected, read_registry, update_job_status
-from results_table import count_results, read_run, update_table, why_unfinished
+from results_table import INTERRUPTED, count_results, is_stopped_retry, read_run, update_table, why_unfinished
 from schemas import BatchJobRecord, utc_now_iso, write_whole
 from vertex_batch import parse_gcs_uri
 
 DEFAULT_REGISTRY_PATH = Path("outputs/registry/experiments_registry.csv")
-DEFAULT_ARTIFACTS_ROOT = Path("outputs/experiments")
 
 # The folder in the bucket where Gemini's request files go, and where Google writes the answers.
 BATCH_FOLDER = "gemini-batch-runs"
@@ -64,6 +66,8 @@ SUCCEEDED = "JOB_STATE_SUCCEEDED"
 RUNNING = "JOB_STATE_RUNNING"
 STOPPED = qwen_api.STOPPED
 NOT_SENT = "sending failed"
+# Gemini only: the connection was lost while the job was being made, so Google may have it.
+MAYBE_SENT = "sending failed, but Google may have received it"
 
 
 @dataclass(frozen=True)
@@ -283,8 +287,10 @@ def send_run(
 
     remote_path = f"{run.batch_folder}/{experiment['experiment_id']}/{run_id}/{NATIVE_REQUESTS}"
     display_name = f"{experiment['experiment_id']}__{run_id}"
+    asked = False
     try:
         client.upload_file(native_path, remote_path)
+        asked = True
         job = client.submit_batch_job(
             display_name=display_name,
             model=f"publishers/google/models/{run.model.model_name}",
@@ -293,10 +299,12 @@ def send_run(
             output_uri_prefix=f"{remote_path.removesuffix('.jsonl')}/dest",
         )
     except BaseException as error:
-        info.update(status=NOT_SENT, error=f"{type(error).__name__}: {error}")
+        maybe_sent = asked and not refused_by_google(error)
+        info.update(status=MAYBE_SENT if maybe_sent else NOT_SENT, error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
-        print(f"Sending failed. If the connection was lost, Google may still have received it: look for\n  {display_name}\n"
-              f"in the batch jobs of project {project} before sending again.")
+        if maybe_sent:
+            print(f"Sending failed, but Google may still have received it: look for\n  {display_name}\n"
+                  f"in the batch jobs of project {project} before sending again.")
         raise
     info.update(status=job.status, job={
         "job_id": job.job_id, "submitted_at": job.submitted_at,
@@ -305,6 +313,12 @@ def send_run(
     save_json(info, folder / RUN_INFO)
     list_sent_job(registry_path, registry_record(experiment, run.model, info))
     return folder
+
+
+def refused_by_google(error: BaseException) -> bool:
+    """Did Google answer that it did not make the job? Not for 408 and 499: those say that it took too long or was cancelled."""
+    code = getattr(error, "code", None)
+    return isinstance(code, int) and 400 <= code < 500 and code not in (408, 499)
 
 
 def registry_record(experiment: dict[str, Any], model: ModelConfig, info: dict[str, Any]) -> BatchJobRecord:
@@ -338,6 +352,10 @@ def list_sent_job(registry_path: Path, record: BatchJobRecord) -> None:
         ) from error
 
 
+class NothingSent(Exception):
+    """No request of a retry reached Qwen."""
+
+
 class RunStopped(Exception):
     """A run stopped part-way. The message says what is saved and what to do next."""
 
@@ -358,11 +376,13 @@ def start_on_gpu(
         )
     except BaseException as error:
         if isinstance(error, KeyboardInterrupt) and client.launcher == "local":  # it was already answering
-            info["status"] = "interrupted"
+            info["status"] = INTERRUPTED
             save_json(info, folder / RUN_INFO)
+            if info.get("retry_of"):
+                update_table(folder)  # with the answers so far
             raise RunStopped(
                 f"The run was interrupted (Ctrl-C). {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers are in "
-                f"{folder / PARTIAL_OUTPUT}.\nA Music Flamingo run cannot be continued; start again with run-experiment."
+                f"{folder / PARTIAL_OUTPUT}.\nA Music Flamingo run cannot be continued; {next_step(info)}"
             ) from error
         info.update(status=NOT_SENT, error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
@@ -384,7 +404,14 @@ def start_on_gpu(
     if job.status != SUCCEEDED:
         update_table(folder)
         raise RunStopped(f"The run failed after {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers. "
-                         f"The reason is in {folder / 'run_failed.txt'}")
+                         f"The reason is in {folder / 'run_failed.txt'}. Then {next_step(info)}")
+
+
+def next_step(info: dict[str, Any]) -> str:
+    """After a Music Flamingo run that stopped."""
+    if info.get("retry_of"):
+        return f"use retry-run on {info['retry_of']} again for the requests without an answer."
+    return "start again with run-experiment."
 
 
 # --- Qwen: asking one by one, and resuming ---------------------------------------
@@ -435,13 +462,21 @@ def ask_qwen(
 
         try:
             qwen_api.answer_requests(list(waiting), arguments, folder / PARTIAL_OUTPUT, folder / REJECTED, call, attempt)
+            if never_started(folder, info):
+                raise NothingSent("there was no connection to Qwen")
             os.replace(folder / PARTIAL_OUTPUT, folder / RAW_OUTPUT)
             attempt["finished_at"] = utc_now_iso()
             info["status"] = SUCCEEDED
         except BaseException as error:  # Ctrl-C included: the answers so far were paid for and must stay findable
             attempt.update(stopped_at=utc_now_iso(), error=qwen_api.hide_key(f"{traceback.format_exc()}{qwen_api.describe_error(error)}"))
-            info["status"] = STOPPED
+            not_sent = isinstance(error, (NothingSent, qwen_api.TooManyFailures)) and never_started(folder, info)
+            info["status"] = NOT_SENT if not_sent else STOPPED
             reason = "interrupted (Ctrl-C)" if isinstance(error, KeyboardInterrupt) else qwen_api.hide_key(qwen_api.describe_error(error))
+            if not_sent:
+                raise RunStopped(
+                    f"Nothing was sent: no request reached Qwen.\n{reason}\n"
+                    f"This does not count as the one retry. When there is a connection, use retry-run on {info['retry_of']} again."
+                ) from error
             raise RunStopped(
                 f"The run stopped: {reason}\n{count_answers(folder / PARTIAL_OUTPUT)} of {len(lines)} answers are "
                 f"saved in {folder}. Continue with:\n  {resume_command(folder, registry_path)}"
@@ -449,11 +484,23 @@ def ask_qwen(
         finally:
             save_json(info, folder / RUN_INFO)
             try:
-                update_job_status(registry_path, job_id, info["status"])
+                if info["status"] == NOT_SENT:
+                    mark_job_collected(registry_path, job_id, NOT_SENT)  # there is nothing to fetch or to resume
+                else:
+                    update_job_status(registry_path, job_id, info["status"])
             except (OSError, ValueError) as error:  # must not hide how the run itself ended
                 print(f"Warning: the job list could not be updated: {error}", file=sys.stderr)
         save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
         mark_job_collected(registry_path, job_id, SUCCEEDED)  # nothing left to fetch
+
+
+def never_started(folder: Path, info: dict[str, Any]) -> bool:
+    """Is this a retry of which no request reached Qwen? Then it does not count (docs/decisions.md, 2026-12-20).
+
+    Only in its first attempt: if it was stopped before, a request may have been on its way.
+    """
+    return (bool(info.get("retry_of")) and len(info["attempts"]) == 1
+            and qwen_api.nothing_reached_qwen(folder / PARTIAL_OUTPUT, folder / REJECTED))
 
 
 def openai_version() -> str:
@@ -509,6 +556,8 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
         raise ValueError("Only Qwen runs can be resumed. For Gemini, use collect-results; for Music Flamingo, start a new run.")
     if (folder / RAW_OUTPUT).exists():
         raise ValueError(f"{folder} is finished; there is nothing left to send.")
+    if info["status"] == NOT_SENT:
+        raise ValueError(f"No request of {run_id} reached Qwen, so there is nothing to resume. Use retry-run on {info['retry_of']} again.")
     audio_folder = info["audio_folder"] or ""
     format_as_sent(folder, info, lines, model, audio_folder)
     checksums = audio_checksums(lines)
@@ -574,11 +623,14 @@ def resume_run(run: PreparedResume, call: qwen_api.CallFn, registry_path: Path) 
 # --- retrying: once, only what was not ok, and unchanged (docs/decisions.md, 2026-12-20) ---
 
 
-def prepare_retry(experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None) -> PreparedRun:
+def prepare_retry(
+    experiment_id: str, run_id: str, experiments_root: str | Path, client: Any = None, not_at_google: bool = False,
+) -> PreparedRun:
     """The requests of a finished run that are not ok, ready for send_run. Writes and sends nothing.
 
     Everything comes from the run's own record: the settings, the audio folder and the bucket.
     client is the VertexBatchClient, needed for Gemini to look into the bucket.
+    not_at_google: the user looked, and an earlier retry whose sending failed is not among Google's jobs.
     """
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     if info.get("retry_of"):
@@ -586,16 +638,15 @@ def prepare_retry(experiment_id: str, run_id: str, experiments_root: str | Path,
     unfinished = why_unfinished(folder, info)
     if unfinished:
         raise ValueError(f"Only a run that has ended can be retried. {run_id}: {unfinished}")
-    for path in sorted(folder.parent.glob(f"*/{RUN_INFO}")):
-        other = read_json(path)
-        if other.get("retry_of") == run_id and other["status"] != NOT_SENT:
-            raise ValueError(f"{run_id} was already retried, in {path.parent.name} ({other['status']}). "
-                             "A request is retried once at most.")
-    counted = count_results(read_run(folder, info, lines))
-    not_ok = {request_id for ids in counted["requests_not_ok"].values() for request_id in ids}
+    already_retried = check_earlier_retries(folder, lines, not_at_google)
+    not_ok = count_results(read_run(folder, info, lines))["requests_not_ok"]
     if not not_ok:
         raise ValueError(f"Every request of {run_id} is ok; there is nothing to retry.")
-    lines = [line for line in lines if line["request_id"] in not_ok]
+    to_send = {label: [request_id for request_id in ids if request_id not in already_retried] for label, ids in not_ok.items()}
+    retried = {label: len(ids) for label, ids in to_send.items() if ids}
+    if not retried:
+        raise ValueError(f"Every request of {run_id} that is not ok was already retried. A request is retried once at most.")
+    lines = [line for line in lines if any(line["request_id"] in ids for ids in to_send.values())]
 
     model = ModelConfig(**info["model"])
     audio_folder = info["audio_folder"] or ""
@@ -609,8 +660,28 @@ def prepare_retry(experiment_id: str, run_id: str, experiments_root: str | Path,
     return PreparedRun(
         experiment_folder=folder.parent.parent, experiment=experiment, model=model, audio_folder=audio_folder,
         audio_files_checked=len(checksums), batch_folder=batch_folder, lines=lines, native_requests=native_requests,
-        earlier_runs=[run_id], retry_of=run_id, retried={label: len(ids) for label, ids in counted["requests_not_ok"].items()},
+        earlier_runs=[run_id], retry_of=run_id, retried=retried,
     )
+
+
+def check_earlier_retries(folder: Path, lines: list[dict[str, Any]], not_at_google: bool) -> set[str]:
+    """The requests of this run that a stopped retry already answered. ValueError if another retry is not allowed."""
+    retries = [(path.parent, read_json(path)) for path in sorted(folder.parent.glob(f"*/{RUN_INFO}"))]
+    retries = [(retry, info) for retry, info in retries if info.get("retry_of") == folder.name and info["status"] != NOT_SENT]
+    for retry, info in retries:
+        if info["status"] != MAYBE_SENT and not is_stopped_retry(retry, info):
+            raise ValueError(f"{folder.name} was already retried, in {retry.name} ({info['status']}). A request is retried once at most.")
+    answered: set[str] = set()
+    for retry, info in retries:
+        if info["status"] != MAYBE_SENT:
+            answered |= read_run(retry, info, lines).by_request.keys()
+        elif not not_at_google:
+            raise ValueError(
+                f"The sending of an earlier retry, {retry.name}, failed, but Google may have received it. Look for\n"
+                f"  {info['experiment_id']}__{retry.name}\nin the batch jobs of project {info.get('project')}. If it is there, it was the "
+                "one retry. If it is not, add --not-at-google to this command."
+            )
+    return answered
 
 
 def resume_command(folder: Path, registry_path: Path) -> str:
@@ -641,10 +712,11 @@ def save_run_output(folder: Path, output_text: str, status: str) -> str:
         write_whole(raw_output, output_text)
     # Only "\n" ends a line: splitlines() would also split at rare characters inside an answer.
     responses = [json.loads(line).get("response") or {} for line in output_text.split("\n") if line.strip()]
-    save_json({
-        **read_json(folder / RUN_INFO), "status": status, "collected_at": utc_now_iso(),
-        "models_served": sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
-    }, folder / RUN_INFO)
+    with only_one_writer(folder.parent.parent):  # another run may be making the table, which adds to run_info.json
+        save_json({
+            **read_json(folder / RUN_INFO), "status": status, "collected_at": utc_now_iso(),
+            "models_served": sorted({response["modelVersion"] for response in responses if response.get("modelVersion")}),
+        }, folder / RUN_INFO)
     return update_table(folder)
 
 

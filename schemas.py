@@ -14,6 +14,8 @@ RUN_COLUMNS = ["model", "model_served", "thinking", "submitted_at"]
 ANSWER_COLUMNS = ["result", "repairs", "note", "attempt", "first_failure", "retry_run_id", "finish_reason",
                   "input_tokens", "output_tokens", "reasoning_tokens"]
 LAST_COLUMNS = ["extra_fields", "raw_answer", "reasoning"]
+# The types a field in the response_schema can have (checked in prompts.py and answers.py).
+FIELD_TYPES = ("number", "integer", "string", "boolean")
 
 
 def utc_now_iso() -> str:
