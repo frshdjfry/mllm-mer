@@ -9,7 +9,8 @@ from typing import Any
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
 from results_table import build_results_table, update_table
-from run_experiment import find_run_folder, resume_command, save_run_output, save_run_status
+from openai_batch import OpenAIBatchClient
+from run_experiment import NOT_SENT, find_run_folder, resume_command, save_run_output, save_run_status
 from schemas import BatchJobRecord, write_whole
 from vertex_batch import VertexBatchClient
 
@@ -31,6 +32,8 @@ def run_collect_results(
                 if not project:
                     raise ValueError("--project (or GOOGLE_CLOUD_PROJECT) is needed to collect Vertex jobs.")
                 clients[backend] = VertexBatchClient(project=project, location=location)
+            elif backend == "openai":
+                clients[backend] = OpenAIBatchClient()
             elif backend == "qwen":
                 from qwen_api import QwenApiClient
 
@@ -54,7 +57,7 @@ def run_collect_results(
 
 def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_artifacts_root: Path) -> bool:
     """Fetch the answers of one job, if it has ended. Returns whether there were any."""
-    if record.backend in ("", "vertex"):
+    if record.backend in ("", "vertex", "openai"):
         status = client.get_job_status(record.job_id)
     else:
         try:
@@ -80,6 +83,13 @@ def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_
         return False
     if not run_folder and not (experiment_folder / "request_metadata.csv").is_file():
         raise ValueError(f"the folder of job {record.job_id} is not in {local_artifacts_root}; was it renamed or moved?")
+
+    rejected = client.why_rejected(record.job_id) if record.backend == "openai" else ""
+    if rejected:  # no song was processed, so the run counts as not sent
+        save_run_status(run_folder, NOT_SENT, error=f"OpenAI rejected the request file: {rejected}")
+        mark_job_collected(registry_path, record.job_id, status)
+        print(f"Not sent: OpenAI rejected the request file of {run_folder}, so no song was processed. Reason: {rejected}", file=sys.stderr)
+        return False
 
     try:
         output_text = client.download_job_output_text(

@@ -197,7 +197,7 @@ class RunExperimentTest(unittest.TestCase):
         for changes, message in (
             ({"experiment_id": "other"}, "No experiment"),
             ({"model_key": "gemini-9"}, "Unknown model"),
-            ({"model_key": "gpt-6.3-astra"}, "cannot be run yet"),
+            ({"model_key": "gpt-6.3-astra"}, "reads audio from this computer"),
             ({"audio_folder": ""}, "--audio-folder is required"),
             ({"audio_folder": str(self.audio)}, "must start with gs://"),
             ({"audio_folder": "gs://example-bucket/wrong"}, "missing from the bucket"),
@@ -255,7 +255,7 @@ class RunExperimentTest(unittest.TestCase):
         with self.assertRaises(ConnectionError), contextlib.redirect_stdout(io.StringIO()) as output:
             self.send()
         info = json.loads((self.folder / f"runs/{MODEL}__20260102T0304/run_info.json").read_text())
-        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT, "ConnectionError: lost"))
+        self.assertEqual((info["status"], info["error"]), (run_experiment.MAYBE_SENT["vertex"], "ConnectionError: lost"))
         self.assertIn("before sending again", output.getvalue())
         self.assertFalse(self.registry.exists())
 
@@ -415,7 +415,7 @@ class RunExperimentTest(unittest.TestCase):
     def test_which_errors_prove_that_google_did_not_make_the_job(self) -> None:
         for code, refused in ((400, True), (403, True), (429, True), (408, False), (499, False), (500, False), (503, False), (None, False)):
             with self.subTest(code):
-                self.assertEqual(run_experiment.refused_by_google(type("APIError", (Exception,), {"code": code})()), refused)
+                self.assertEqual(run_experiment.refused_by_vendor(type("APIError", (Exception,), {"code": code})()), refused)
 
     def test_the_same_retry_in_two_windows_is_sent_once(self) -> None:
         folder = self.send()

@@ -10,6 +10,7 @@ from experiment import build_experiment, describe_experiment
 from experiment_files import DEFAULT_ARTIFACTS_ROOT
 from local_backend import LocalGpuClient, load_machine_config
 from model_config import load_model
+from openai_batch import OpenAIBatchClient
 from results_table import summarise_run
 from run_experiment import (
     DEFAULT_REGISTRY_PATH,
@@ -28,7 +29,7 @@ from vertex_batch import VertexBatchClient
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, Qwen Omni, Music Flamingo).")
+    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen Omni, Music Flamingo).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     build_requests_parser = subparsers.add_parser(
@@ -141,6 +142,8 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             if not args.project:
                 parser.error("--project is required for Gemini, or set GOOGLE_CLOUD_PROJECT")
             client = VertexBatchClient(project=args.project, location=args.location)
+        elif backend == "openai":
+            client = connect_to(OpenAIBatchClient)
         else:
             client = connect_to_qwen()
         run = prepare_run(
@@ -202,9 +205,14 @@ def resume_command_line(args: argparse.Namespace) -> None:
 
 
 def connect_to_qwen():
-    """The function that calls Qwen. Makes no call, but stops here if the key or the openai package is missing."""
+    """The function that calls Qwen."""
+    return connect_to(lambda: qwen_api.build_openai_call(*qwen_api.api_settings()))
+
+
+def connect_to(make_client):
+    """Qwen's or OpenAI's client. Makes no call, but stops here if the key or the openai package is missing."""
     try:
-        return qwen_api.build_openai_call(*qwen_api.api_settings())
+        return make_client()
     except ModuleNotFoundError as error:
         raise ValueError(f"The Python package {error.name!r} is missing. Install it with: pip install 'openai>=1.52'") from error
 

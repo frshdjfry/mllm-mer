@@ -6,13 +6,14 @@ and give the reason.
 
 ## 2026-12-20 — How GPT-6.3 Astra runs
 
-**Status:** agreed. In the code so far: the entry in `config/models.yaml`. The commands cannot send to it yet.
+**Status:** in the code, tested with a pretend OpenAI only. `retry-run` does not accept GPT runs yet.
 
 **Decision: how it is sent.**
 - **As a batch job, like Gemini**, through OpenAI's Responses API. One run is one job.
 - **Each song is uploaded once per run**, and the requests refer to it by the ID OpenAI gives it.
   The uploaded songs are set to expire after two days; a job takes 24 hours at most. A retry uploads
-  its songs again.
+  its songs again. A song is uploaded under part of its checksum instead of its own name, so that the
+  name cannot tell the model which song it is.
 - **Our record of what was sent names each song by its path**, because the upload ID is new each time.
   The IDs are kept separately.
 - **Only the words of the prompt ask for JSON**, as for every model. We send no response schema and do not

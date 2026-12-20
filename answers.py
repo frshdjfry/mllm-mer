@@ -70,6 +70,11 @@ def read_answer(line: dict[str, Any], response_schema: dict[str, Any]) -> Answer
     )
 
 
+def model_served(response: dict[str, Any]) -> str:
+    """The model's name as the vendor reported it."""
+    return response.get("modelVersion") or (response.get("body") or {}).get("model") or ""
+
+
 def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
     """Gemini's layout, in which we also save Qwen's and Music Flamingo's answers.
 
@@ -84,7 +89,7 @@ def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[s
         "raw_answer": "".join(part.get("text") or "" for part in parts if not part.get("thought")),
         "reasoning": (line.get("qwen") or {}).get("reasoning") or thoughts,
         "finish_reason": finish_reason,
-        "model_served": response.get("modelVersion") or "",
+        "model_served": model_served(response),
         **count_tokens(response.get("usageMetadata") or {}),
     }
     if line.get("status"):  # Gemini puts the error of a failed request here; it is "" otherwise
@@ -97,7 +102,8 @@ def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[s
 
 def read_gpt(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
     """OpenAI's layout: a line of a batch's output file or of its error file. Returns the same as read_candidate."""
-    body = (line.get("response") or {}).get("body") or {}
+    response = line.get("response") or {}
+    body = response.get("body") or {}
     output = body.get("output") or []
     # The model may also comment while it works ("commentary"); only the final message is its answer.
     content = [part for item in output if item.get("type") == "message" and item.get("phase") != "commentary"
@@ -108,7 +114,7 @@ def read_gpt(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, An
         "reasoning": "\n".join(part.get("text") or "" for item in output if item.get("type") == "reasoning"
                                for part in item.get("summary") or []),
         "finish_reason": finish_reason,
-        "model_served": body.get("model") or "",
+        "model_served": model_served(response),
         **count_tokens(body.get("usage") or {}),
     }
     error = line.get("error") or body.get("error")  # the first if the request was not run, the second if it failed
