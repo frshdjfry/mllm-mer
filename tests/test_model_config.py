@@ -25,7 +25,7 @@ VALID = {
 class ModelsFileTest(unittest.TestCase):
     def test_every_agreed_model_is_listed_and_valid(self) -> None:
         self.assertEqual(set(load_models()), {
-            "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite", "gpt-6.3-astra",
             "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
         })
 

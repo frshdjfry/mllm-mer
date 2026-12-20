@@ -4,6 +4,55 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-20 — How GPT-6.3 Astra runs
+
+**Status:** agreed. In the code so far: the entry in `config/models.yaml`. The commands cannot send to it yet.
+
+**Decision: how it is sent.**
+- **As a batch job, like Gemini**, through OpenAI's Responses API. One run is one job.
+- **Each song is uploaded once per run**, and the requests refer to it by the ID OpenAI gives it.
+  The uploaded songs are set to expire after two days; a job takes 24 hours at most. A retry uploads
+  its songs again.
+- **Our record of what was sent names each song by its path**, because the upload ID is new each time.
+  The IDs are kept separately.
+- **Only the words of the prompt ask for JSON**, as for every model. We send no response schema and do not
+  switch on JSON mode, so nothing forces the form of the answer.
+- **Files in a format OpenAI does not list, such as FLAC, are refused before anything is sent.** We do
+  not convert them, because the models would then not all get the same file.
+
+**Decision: what we set.** Temperature, top-p, reasoning effort and answer length stay at OpenAI's
+defaults (2026-11-24). We set three things, and none of them changes how the model answers:
+- a summary of the model's reasoning is asked for, as for Gemini;
+- `store: false`, so that answers are not kept on OpenAI's servers for later requests;
+- prompt caching is off. With one prompt per song there is nothing to reuse, and writing to the cache
+  costs 1.25 times the normal input price. With many prompts per song it could save money: decide again then.
+
+**Decision: when something goes wrong.** The rules of the next entry hold, with these additions:
+- **OpenAI checks the request file only after it has accepted the job.** If the job then gets the status
+  `failed`, no song was processed. It counts as not sent, so it does not use up the one retry.
+- **Connection lost while the job was being made:** as for Gemini, another retry is refused until the
+  user has looked for the job at OpenAI.
+- **Requests that fail come back in a separate file**, which is kept with the answers. Those that ran out
+  of time are `missing`, blocked ones `refused`, and all others `error`.
+
+**Why.**
+- A batch costs half as much as sending the requests one by one.
+- The retry rules know only whether a run was sent, not sent, or maybe sent. A run of several jobs could
+  be half sent. Audio put inside the requests quickly reaches the 200 MB that a request file may hold
+  (98 clips of 22-68 seconds are 136 MB), so a full dataset would have needed several jobs.
+- The docs do not say whether a batch accepts songs by upload ID, so we tried it on three clips
+  (2026-12-20): 3 of 3 were answered, with the same number of input tokens as when the audio was inside
+  the request.
+
+**Limitations.**
+- The model decides how much it reasons. In the six test answers (three clips, sent twice) it used no
+  reasoning tokens at all. Gemini 4 reasons more by default (`HIGH`). This is a difference between the
+  models as their makers offer them, and should be reported with the results.
+- `gpt-6.3-astra` has no dated version, so OpenAI could change it without notice.
+- OpenAI may keep requests and answers for up to 30 days to check for abuse, even with `store: false`.
+- The answers of a job stay at OpenAI for 30 days, so collect them before that.
+- Not tried yet: refusals, answers that are cut off, jobs that expire or fail.
+
 ## 2026-12-20 — One results table per experiment, and one way to handle failed requests
 
 **Status:** in the code. Every label and column: `docs/results-table.md`.
