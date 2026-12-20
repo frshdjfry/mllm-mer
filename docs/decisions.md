@@ -4,10 +4,58 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-20 — One results table per experiment, and one way to handle failed requests
+
+**Status:** decided, not in the code yet (output refactor). Every label and column:
+`docs/results-table.md`.
+
+**Decision: the table.**
+- **One `results.csv` per experiment**, with the answers of all its model runs, and one row per
+  request per run. There is no `normalised.jsonl`: the table holds the same things.
+- **Columns come from the prompt file.** Each field in its `response_schema` is a column under
+  its own name, without the `answer_` prefix of 2026-11-25. Any other field a model adds goes to
+  one column, `extra_fields`. So does a field with the name of one of our own columns.
+- **One label per request** (`result`): ok, incomplete, empty, refused, cut_off, error, missing or
+  unexpected.
+- **Two repairs, the same for every model, and counted:** a code block around the answer is
+  taken off, and a list holding one answer is opened. Any other text around the JSON makes the
+  answer `unexpected`. It is kept and shown, not rescued by special code.
+- `run_info.json` counts each label and names the requests that are not ok.
+
+**Decision: failed requests (Qwen).** This replaces three special cases with one rule.
+1. A request that fails, for whatever reason, is noted, and the run goes on.
+2. Five failed requests in a row stop the run. `resume-run` goes on with the requests that were
+   not asked yet.
+3. Only when there was no reply at all (rate limit, server error, lost connection) does the code
+   wait a few seconds and ask again, up to five times in total, before noting a failure.
+
+A problem on our own side, such as an audio file that changed, still stops the run at once.
+
+**Decision: the retry.** The rule of 2026-12-19 covers every request that is not `ok`. It adds
+`incomplete`, `cut_off`, `error` and `missing` to refused, empty and unreadable answers. Still
+once, unchanged, after the run, started on purpose, and never because of a rating's value.
+
+**Why.**
+- Rows made from the list of requests cannot leave out a lost answer silently.
+- With fixed columns, a misspelt field shows up as an `incomplete` row instead of a new column.
+  In 11,471 saved answers of six Gemini and Qwen models, no field was missing or misspelt. Music
+  Flamingo has not been tried.
+- The prefix kept a model's `file_id` from replacing ours. Fixed columns do that too.
+- An empty list counted as an answer until now: 8 of the 11 saved answers without ratings were
+  `[]` or `{}`.
+- One rule for failed requests is easier to check, and to describe in a paper, than several. It
+  also means that one song cannot stop a run for good, as a refusal without a reason could.
+- Five in a row points to the account or the connection rather than to the songs: in the Qwen
+  runs of November 2026, no two failures came in a row.
+- Without the wait in rule 3, a few seconds without a connection would fail five songs at once.
+
+**Limitation.** Music Flamingo does not sample at random by default, so its second answer will
+probably be the same as its first.
+
 ## 2026-12-19 — One retry when a request gets no usable answer
 
 **Status:** decided, not in the code yet (output refactor, D24). Until then, a refused
-request is not sent again.
+request is not sent again. Extended 2026-12-20 to every request that is not `ok`.
 
 **Decision.** A request that was refused, or whose answer is empty or unreadable, may be sent
 once more, unchanged: same audio, prompt and settings. This holds for every model. Both
@@ -24,7 +72,8 @@ say which attempt they come from. Failure rates are reported from the first atte
 
 ## 2026-12-19 — What happens when a run goes wrong
 
-**Status:** in the code, after an independent review of pull request 7.
+**Status:** in the code, after an independent review of pull request 7. The first three points
+will change with the output refactor: see 2026-12-20.
 
 - **Refused songs.** Only a refusal by Qwen's content inspection is logged and passed over.
   `resume-run` does not send it again (see the retry rule above). Any other error stops the
@@ -217,8 +266,9 @@ examples and folder tree: `docs/request-schema.md`.
   experiment goes to several models. Run folders carry the date, so a later
   run of the same model adds a folder instead of overwriting the first.
 
-**Not yet decided.** Where the shared results table goes (output side, D20),
-and whether the new code still reads folders in the old layout.
+**Not yet decided.** ~~Where the shared results table goes (output side, D20),~~
+and whether the new code still reads folders in the old layout. The table was decided
+2026-12-20; `normalised.jsonl` was dropped then.
 
 ## 2026-12-17 — Every model is pinned to a dated snapshot where one exists
 
@@ -286,7 +336,8 @@ partly come from the order.
 
 ## 2026-11-25 — Answer columns get an `answer_` prefix; results gain `audio_sha256`
 
-**Status:** in the code (parser.py).
+**Status:** in the code (parser.py), for experiments made before 2026-12-18. The new table has no
+prefix: see 2026-12-20.
 
 **Decision.** Every key in a model's JSON answer becomes a column named
 `answer_<key>` (e.g. `answer_wonder`). Our own columns keep their names.

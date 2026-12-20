@@ -1,0 +1,130 @@
+# The results table (`results.csv`)
+
+**Status:** rules agreed 2026-12-20, not in the code yet (output refactor). Why they are as they
+are: `docs/decisions.md`, same date.
+
+`outputs/experiments/<experiment>/results.csv` holds the answers of every model the experiment
+was sent to. It is made from the saved raw answers, which are only read. It can be made again at
+any time, so never edit it by hand.
+
+**One row per request per run.** The rows come from the list of requests, not from the answers,
+so a request whose answer was lost still has a row. If a model was run twice, both runs are in
+the table: choose by `run_id` before analysing.
+
+A run that is still going, or stopped before it ended, is left out and named on screen.
+
+## `result`: what became of the request
+
+Each row has one label: the first in this list that fits.
+
+| `result` | Meaning |
+|---|---|
+| `missing` | Nothing came back for this request, e.g. because the job expired. |
+| `refused` | The vendor blocked it because of its content. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
+| `error` | The vendor reported any other error, or the answer broke off on the way. |
+| `ok` | The answer has every field listed in the prompt file, each of the type given there. |
+| `cut_off` | The model reached its length limit, and the answer is not `ok`. |
+| `empty` | No text (reasoning alone is not an answer), `[]` or `{}`. |
+| `incomplete` | JSON was read, but a field is missing or has the wrong type. `note` says which. |
+| `unexpected` | Anything else, e.g. text around the JSON, or a list of several answers. |
+
+**`unexpected` is a flag for a person.** The answer is kept in `raw_answer` and named on screen,
+and no code tries to rescue it. If one kind becomes common, we decide on one rule for every
+model and add it here.
+
+**Types.** `number` is any number, `integer` a whole number, `string` text, `boolean` true or
+false. A number written as text (`"71"`) is the wrong type: it is kept as it is and the row is
+`incomplete`. Whether a number is inside the scale (e.g. 0 to 100) is not checked here; that
+belongs in lalm-mer-bench.
+
+## `note`: the details
+
+Every row that is not `ok` has a note.
+
+| `result` | What `note` says |
+|---|---|
+| `missing` | How the job ended, e.g. expired. |
+| `refused` | The vendor's reason, or that none was given. |
+| `error` | The vendor's error message. |
+| `cut_off` | That the length limit was reached. |
+| `empty` | What came back: no text, `[]` or `{}`. |
+| `incomplete` | Which fields are missing or have the wrong type. |
+| `unexpected` | What did not fit, e.g. text around the JSON. |
+
+## `repairs`: what was taken off before reading
+
+The same two repairs for every model. They change the wrapping, never a value.
+
+| `repairs` | Meaning |
+|---|---|
+| `none` | Read as it was, or there was nothing to read. |
+| `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
+| `list` | The answer was a list holding exactly one object. The object was taken out. |
+| `code_block+list` | Both. |
+
+## Columns
+
+**What was asked** (from `requests.jsonl`, found by the request ID; never from the model)
+
+| Column | Meaning |
+|---|---|
+| `experiment_id`, `run_id`, `request_id` | Which request, in which run. Settings, code version and hardware of the run are in its `run_info.json`. |
+| `dataset_id`, `file_id`, `audio_path`, `audio_sha256` | Which song. The checksum is the same for the same audio everywhere. |
+| `prompt_id`, `prompt_instance_id`, `prompt_text_sha256` | Which prompt. |
+| `trial` | 1, 2, ... when a prompt is asked more than once. |
+| prompt variables, e.g. `item` | Templated prompts only: the value filled in. |
+
+**Who answered**
+
+| Column | Meaning |
+|---|---|
+| `model` | The model's name in `config/models.yaml`. |
+| `model_served` | The model name the vendor reported. Qwen only repeats the name we asked for. |
+| `thinking` | The documented default thinking setting. We never send one. |
+| `submitted_at` | When the run was sent (UTC). |
+
+**What came back**
+
+| Column | Meaning |
+|---|---|
+| `result`, `repairs` | See above. |
+| `note` | See above. |
+| `attempt`, `first_failure`, `retry_run_id` | See "Retries". |
+| `finish_reason` | Why the model stopped, in the vendor's own word. |
+| `input_tokens`, `output_tokens`, `reasoning_tokens` | As counted by the vendor. `output_tokens` is without the reasoning, for every model. Empty if not reported. |
+| one column per field in the prompt file, e.g. `wonder` | The value as the model gave it. Empty if the answer does not have it. |
+| `extra_fields` | Fields the prompt file does not list, as JSON. A field with the name of one of our own columns also goes here. |
+| `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
+| `reasoning` | Qwen: its reasoning. Gemini: a summary of it. Can quote lyrics: **remove this column before sharing the table.** |
+
+Field names must match exactly: `joyful activation` is not `joyful_activation`. It goes to
+`extra_fields`, and the row is `incomplete`.
+
+## Retries
+
+A request that is not `ok` may be sent once more, unchanged, after the whole run has ended
+(`retry-run`). Never because of a rating's value. The retry is a run folder of its own, marked
+with the run it belongs to. It has no rows of its own: it fills in the rows of the first run.
+
+| Column | Meaning |
+|---|---|
+| `attempt` | Which attempt the row shows: 1, or 2 if the first was not `ok` and the second was. |
+| `first_failure` | The first attempt's `result` if it was not `ok`; otherwise empty. |
+| `retry_run_id` | The retry that sent this request again; otherwise empty. |
+
+If the second attempt fails too, every column about the answer (`result`, `finish_reason`, the
+tokens, `raw_answer`, `reasoning`, ...) still describes the first. `note` adds how the second
+failed. The second's own answer, if any, is in the `raw_output.jsonl` of the retry's folder. For
+example, a request that was refused, and then came back empty:
+
+| `result` | `note` | `attempt` | `first_failure` | `retry_run_id` | `wonder` | `raw_answer` |
+|---|---|---|---|---|---|---|
+| refused | Output data may contain inappropriate content. Retry: empty | 1 | refused | the retry's run | | |
+
+**Failure rates** are counted from `first_failure`, so a retry cannot hide a failure. Report
+`error` and `missing` apart from the others: those are mostly about the connection, the account
+or the job, not about how the model answered.
+
+## Tables made before 2026-12-18
+
+These have other columns, described in the README, and stay as they are.
