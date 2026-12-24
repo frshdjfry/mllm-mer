@@ -46,8 +46,8 @@ def write_environment(path: Path) -> None:
 def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None) -> int:
     """Answer every request in a run folder. Returns the number of requests.
 
-    answer takes a conversation and returns text, finish_reason, input_tokens and output_tokens; the
-    default loads the model. Answers are added to raw_output.jsonl.partial as they come,
+    answer takes a conversation and returns text, finish_reason, input_tokens and output_tokens, and
+    from the real model also peak_gpu_memory_gb; the default loads the model. Answers are added to raw_output.jsonl.partial as they come,
     and the file gets its final name once every request is answered.
     """
     info: dict[str, Any] = {
@@ -74,6 +74,8 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
                 print(f"Request {number} of {len(requests)}: {request['custom_id']}", flush=True)
                 check_audio(request, checksums[request["custom_id"]])
                 result = answer(request["conversation"])
+                if "peak_gpu_memory_gb" in result:
+                    info["peak_gpu_memory_gb"] = result["peak_gpu_memory_gb"]  # the highest so far in this run
                 line = {"custom_id": request["custom_id"], "response": {
                     "candidates": [{"content": {"parts": [{"text": result["text"]}]}, "finishReason": result["finish_reason"]}],
                     "modelVersion": f"{model['model_name']}@{model['revision']}",
@@ -113,6 +115,7 @@ def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]
     # dtype="auto": the number format the weights were published in.
     model = MusicFlamingoForConditionalGeneration.from_pretrained(name, revision=revision, device_map="auto", dtype="auto")
     settings = model.generation_config
+    gpu_count = torch.cuda.device_count()
     end_tokens = settings.eos_token_id if isinstance(settings.eos_token_id, list) else [settings.eos_token_id]
 
     def answer(conversation: list[dict[str, Any]]) -> dict[str, Any]:
@@ -126,6 +129,7 @@ def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]
             "output_tokens": int(tokens.shape[1]),
             # An answer that does not end with an end token was cut off at the length limit.
             "finish_reason": "STOP" if int(tokens[0, -1]) in end_tokens else "MAX_TOKENS",
+            "peak_gpu_memory_gb": round(sum(torch.cuda.max_memory_reserved(gpu) for gpu in range(gpu_count)) / 1e9, 1),
         }
 
     return answer, {
@@ -133,9 +137,23 @@ def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]
         "transformers": transformers.__version__,
         "cuda": torch.version.cuda or "",
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none",
+        "gpu_count": gpu_count,
         "dtype": str(model.dtype),
         "generation_config": settings.to_dict(),
+        "settings_used": settings_used(settings),
     }
+
+
+def settings_used(settings: Any) -> dict[str, Any]:
+    """The settings that decide how the model answers. Where its own file leaves one empty, transformers fills it in.
+
+    With do_sample false the model always takes the most likely next token, and temperature, top_p and top_k do nothing.
+    """
+    own = {name: value for name, value in settings.to_dict().items() if value is not None}
+    # The same function that generate() uses. Its name starts with _, so check it when the pinned transformers changes.
+    used = {**settings._get_default_generation_params(), **own}
+    return {name: used[name] for name in (
+        "do_sample", "temperature", "top_p", "top_k", "num_beams", "repetition_penalty", "max_new_tokens")}
 
 
 def main() -> None:

@@ -25,6 +25,20 @@ one field fits it. A different word, such as `joy`, still makes the row `incompl
 Gemini, Qwen or GPT answer changed. Two small files of Qwen retries were not checked, because their prompt
 file is not beside them.
 
+## 2026-12-24 — What a Music Flamingo run costs, and the settings it used
+
+**Status:** in the code. It adds to "Reporting what a model costs to run" (2026-12-20).
+
+**Decision.**
+- **GPU hours** are the time the job held its GPUs times the number of GPUs, so loading the model counts. For
+  a Slurm job both come from Slurm's own record. They are in `run_info.json` → `gpu_time`, also for a job that failed.
+- `machine_info.json` also gets the number of GPUs and the most GPU memory that was reserved.
+- **`settings_used`** in `machine_info.json` lists the settings that applied. The model's own file only sets the
+  answer length (2048). `transformers` fills in the rest: no random sampling, so temperature, top-p and top-k do
+  nothing. The model card has an example with temperature 0.7, but that is not the default.
+
+**Limitation.** What `transformers` fills in could change with its version, so it is pinned.
+
 ## 2026-12-20 — How GPT-6.3 Astra runs
 
 **Status:** in the code. Tested with three real songs, 2026-12-20: all `ok`. Refusals, cut-off answers, errors and
@@ -89,6 +103,7 @@ defaults (2026-11-24). We set three things, and none changes how the model answe
   and the price per million tokens with its date. Prices are in `config/models.yaml` and are copied into
   `run_info.json` with each run, which also gets the run's total tokens.
 - **Music Flamingo:** report the GPU and the running time. Both are in the run's `machine_info.json`.
+  Since 2026-12-24 the GPU hours are in `run_info.json`.
   `model_loaded_at` separates loading the model from answering.
 
 **Why.** Prices change, so a price alone soon says little. With the tokens, readers can work out the cost

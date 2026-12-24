@@ -221,7 +221,7 @@ outputs/experiments/<experiment>/
     ├── upload_ids.json      GPT only: the ID that OpenAI gave each song
     ├── raw_output.jsonl     the answers as returned
     ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
-    └── machine_info.json    Music Flamingo only: GPU and software
+    └── machine_info.json    Music Flamingo only: GPU, software and the settings used
 outputs/registry/experiments_registry.csv    every job sent
 ```
 
