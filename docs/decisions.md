@@ -4,49 +4,37 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
-## 2026-12-24 — An answer written as a Python dictionary is read
+## 2026-12-24 — An answer is only repaired in ways that models we run now need
 
-**Status:** in the code. **Deviation:** decided after seeing the first three answers of Music Flamingo 2601, and
-because of them. It changes the entry "One results table per experiment" of 2026-12-20, under which only JSON was read.
+**Status:** in the code. **Deviation:** decided after seeing the first three answers of Music Flamingo 2601. It
+changes the entry "One results table per experiment" of 2026-12-20.
 
-**Decision.** `{'joy': 7}` is read like `{"joy": 7}`. This fourth repair is the same for every model and is counted
-in `repairs` as `python_dict`. It is only tried if the answer is not JSON. The whole answer must be one dictionary, or
-a list of them, holding only what JSON can hold. Text around it, calculations and a field given twice still make the
-answer `unexpected`. The text is never run as code. Ratings and `raw_answer` are never changed.
+**Decision.** The parser has two repairs, the same for every model and counted in `repairs`:
+- **`code_block`**, as before: a code block around the answer is taken off.
+- **`single_quotes`**, new: if an answer is not JSON, single quotes are swapped for double ones and it is read once more.
+
+An answer that still cannot be read is flagged (`unexpected` or `incomplete`), and `raw_answer` keeps it. A person
+then decides whether to accept that kind of answer, which means a new rule for every model, or to discard it. We do
+not add rules for answers that no model has given.
 
 **Why.**
-- In the first run (three EMMA clips, 2026-12-24) all three answers had all nine ratings under the right names, but
-  in single quotes, which JSON does not allow. All three were `unexpected`.
-- A retry would not help: this model does not sample at random, so it would probably write the same again.
+- In the first run of Music Flamingo 2601 (three EMMA clips) all three answers had all nine ratings under the right
+  names, but in single quotes. A retry would not help: this model does not sample at random, so it would probably
+  write the same again.
 - The rule looks only at how an answer is written, so it cannot favour one rating over another.
 
-**Effect on earlier results.** We read 11,651 saved answers with the old and the new code. Only these three changed,
-from `unexpected` to `ok`. No Gemini, Qwen or GPT answer changed. The same two files of Qwen retries as below were
-compared without their prompt file: every answer in them is JSON, so the rule does not apply.
+**What was removed.**
+- **`list`** (2026-12-20), which opened a list holding one answer. All 27 such answers came from Qwen 3.8 Omni Flash
+  in November 2026, with its JSON mode on. We no longer use that mode.
+- **`field_name`**, which read `joyful activation` as `joyful_activation`. It was only on this branch, for a few
+  hours. All 28 such answers came from the original Music Flamingo checkpoint in November 2026.
+
+**Effect on earlier results.** We read 11,651 saved answers with the code of `master` and the new code. 30 changed:
+the three new ones from `unexpected` to `ok`, and the 27 lists of November from `ok` to `unexpected`. No Gemini or GPT
+answer changed. Two small files of Qwen retries were not checked, because their prompt file is not beside them.
 
 **The first run.** One A100 (80 GB) for 4 min 53 s, or 0.081 GPU hours. Loading took about 3.5 minutes and the three
 answers 57 seconds. It reserved 17.3 GB of GPU memory at most; the README had said roughly 40.
-
-## 2026-12-24 — A field name that differs only in spaces, hyphens or capitals is put right
-
-**Status:** in the code. Decided before any run of Music Flamingo 2601. It changes the entry "One results
-table per experiment" of 2026-12-20, under which names had to match exactly.
-
-**Decision.** `joyful activation` counts as `joyful_activation`. This third repair is the same for every
-model and is counted in `repairs` as `field_name`. It is only made if the right name is missing and exactly
-one field fits it. A different word, such as `joy`, still makes the row `incomplete`. Ratings and
-`raw_answer` are never changed.
-
-**Why.**
-- In a five-song run in November 2026 the original Music Flamingo checkpoint wrote `joyful activation` in all
-  five answers. What it meant is clear, and every rating was there.
-- Such an answer would be `incomplete`, and the retry would not help: this model does not sample at random, so
-  it would probably write the same again.
-
-**Effect on earlier results.** We read 11,648 saved answers with the old and the new code. 28 changed, from
-`incomplete` to `ok`, all in the small tests of the original Music Flamingo checkpoint (November 2026). No
-Gemini, Qwen or GPT answer changed. Two small files of Qwen retries were not checked, because their prompt
-file is not beside them.
 
 ## 2026-12-24 — What a Music Flamingo run costs, and the settings it used
 
@@ -55,6 +43,7 @@ file is not beside them.
 **Decision.**
 - **GPU hours** are the time the job held its GPUs times the number of GPUs, so loading the model counts. For
   a Slurm job both come from Slurm's own record. They are in `run_info.json` → `gpu_time`, also for a job that failed.
+  If they cannot be found, `gpu_hours` is empty (`null`) and the answers are collected all the same.
 - `machine_info.json` also gets the number of GPUs and the most GPU memory that was reserved.
 - **`settings_used`** in `machine_info.json` lists the settings that applied. The model's own file only sets the
   answer length (2048). `transformers` fills in the rest: no random sampling, so temperature, top-p and top-k do
@@ -151,7 +140,7 @@ at the prices of their day.
   one column, `extra_fields`. So does a field with the name of one of our own columns.
 - **One label per request** (`result`): ok, incomplete, empty, refused, cut_off, error, missing or
   unexpected.
-- **Two repairs (four since 2026-12-24), the same for every model, and counted:** a code block around the answer is
+- **Two repairs (changed 2026-12-24), the same for every model, and counted:** a code block around the answer is
   taken off, and a list holding one answer is opened. Any other text around the JSON makes the
   answer `unexpected`. It is kept and shown, not rescued by special code.
 - `run_info.json` counts each label and names the requests that are not ok.

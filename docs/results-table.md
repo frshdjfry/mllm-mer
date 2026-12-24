@@ -28,8 +28,8 @@ Each row has one label: the first in this list that fits.
 | `ok` | The answer has every field listed in the prompt file, each of the type given there. |
 | `cut_off` | The model reached its length limit, and the answer is not `ok`. |
 | `empty` | No text (reasoning alone is not an answer), `[]` or `{}`. |
-| `incomplete` | JSON was read, but a field is missing or has the wrong type. `note` says which. |
-| `unexpected` | Anything else, e.g. text around the JSON, or a list of several answers. |
+| `incomplete` | An answer was read, but a field is missing or has the wrong type. `note` says which. |
+| `unexpected` | Anything else, e.g. text around the JSON, or a list. |
 
 **`unexpected` is a flag for a person.** The answer is kept in `raw_answer` and named on screen,
 and no code tries to rescue it. If one kind becomes common, we decide on one rule for every
@@ -66,16 +66,15 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 
 ## `repairs`: what was put right before reading
 
-The same four repairs for every model. They change the wrapping, the way of writing or a field's name, never a value.
+The same two repairs for every model. They change the wrapping or the quotes, never a value. Each is there because a
+model we run now really answered like that.
 
 | `repairs` | Meaning |
 |---|---|
 | `none` | Read as it was, or there was nothing to read. |
 | `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
-| `python_dict` | The answer was written as a Python dictionary instead of JSON, e.g. `{'joy': 7}` with single quotes, or with a comma after the last value. It was read as one. |
-| `list` | The answer was a list holding exactly one object. The object was taken out. |
-| `field_name` | A field had the right name but for spaces, hyphens, underscores or capitals, e.g. `joyful activation` for `joyful_activation`. It was given the right name. |
-| `code_block+list`, ... | More than one of these. |
+| `single_quotes` | The answer was not JSON, and had single quotes where JSON needs double ones, e.g. `{'joy': 7}`. They were swapped. Not tried if there is a double quote anywhere in the answer. |
+| `code_block+single_quotes` | Both. |
 
 ## Columns
 
@@ -112,8 +111,8 @@ The same four repairs for every model. They change the wrapping, the way of writ
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
 | `reasoning` | Qwen: its reasoning. Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
-**Field names.** The repair `field_name` is only made if the right name is missing and exactly one field fits
-it. Any other name, such as `joy` for `joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.
+**Field names** must be exactly those of the prompt file. Any other name, such as `joyful activation` for
+`joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.
 
 ## Retries
 

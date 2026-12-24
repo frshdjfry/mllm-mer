@@ -3,20 +3,18 @@
     raw_output.jsonl, one line          ->  read_answer   ->  Answer
     rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
 
-The labels and the four repairs are the same for every model, and are defined in
+The labels and the two repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
-Nothing here changes a file. An answer that does not fit is labelled, never rescued.
+Nothing here changes a file. An answer that still does not fit is labelled, for a person to look at.
 """
 
 from __future__ import annotations
 
-import ast
 import json
 import math
 import re
-import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -158,9 +156,6 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
         content, repairs, problem = None, "none", str(error)
 
     fields = content if isinstance(content, dict) else {}
-    respelt = match_names(fields, response_schema)
-    if respelt != fields:
-        fields, repairs = respelt, "field_name" if repairs == "none" else f"{repairs}+field_name"
     wrong = check_fields(fields, response_schema)
     if fields and not wrong:
         return "ok", "", repairs, fields
@@ -180,9 +175,9 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 
 
 def read_json(text: str) -> tuple[Any, str]:
-    """What an answer holds, and what was put right to read it: a code block, Python's way of writing, a list of one.
+    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON.
 
-    ValueError if it cannot be read.
+    Both repairs are for answers that models of ours really gave. Anything else is flagged, not guessed.
     """
     repairs = []
     text = text.strip()
@@ -191,52 +186,23 @@ def read_json(text: str) -> tuple[Any, str]:
         text = inside[1]
         repairs.append("code_block")
     try:
-        content = json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
+        try:
+            content = strict_json(text)
+        except json.JSONDecodeError:
+            if '"' in text:
+                raise
+            content = strict_json(text.replace("'", '"'))
+            repairs.append("single_quotes")
     except json.JSONDecodeError:
-        content = read_python(text)
-        repairs.append("python_dict")
+        raise ValueError("not JSON, or other text around it") from None
     except RecursionError:  # e.g. a model that repeats "[" until its length limit
         raise ValueError("too many brackets inside each other to read") from None
-    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
-        content = content[0]
-        repairs.append("list")
     return content, "+".join(repairs) or "none"
 
 
-def read_python(text: str) -> Any:
-    """An answer written as a Python dictionary, or a list of them: {'joy': 7} instead of {"joy": 7}.
-
-    ValueError if it is anything else. The text is only read, never run as code.
-    """
-    problem, text = "not JSON, or other text around it", text.strip()
-    if (text[:1], text[-1:]) not in (("{", "}"), ("[", "]")):
-        raise ValueError(problem)
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # e.g. about a backslash inside a text
-            tree = ast.parse(text, mode="eval").body
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        raise ValueError(problem) from None
-
-    def value_of(node: ast.AST) -> Any:
-        """Only what JSON can hold too: no calculations, names, sets or the like."""
-        if isinstance(node, ast.Dict):
-            names = [value_of(key) for key in node.keys]
-            if all(isinstance(name, str) for name in names):
-                return without_repeats(list(zip(names, map(value_of, node.values))))
-        elif isinstance(node, ast.List):
-            return [value_of(item) for item in node.elts]
-        elif isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, type(None))):  # bool is an int
-            return node.value
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
-            if type(node.operand.value) in (int, float):
-                return -node.operand.value
-        raise ValueError(problem)
-
-    content = value_of(tree)
-    if isinstance(content, dict) or (content and all(isinstance(item, dict) for item in content)):
-        return content
-    raise ValueError(problem)
+def strict_json(text: str) -> Any:
+    """Python's reader, without the three things that it allows and we do not: repeated fields, NaN and Infinity."""
+    return json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
 
 
 def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -251,24 +217,6 @@ def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def not_a_number(constant: str) -> None:
     """Python accepts NaN and Infinity, which are not JSON."""
     raise ValueError(f"{constant} is not JSON")
-
-
-def match_names(fields: dict[str, Any], response_schema: dict[str, Any]) -> dict[str, Any]:
-    """The same fields and values, with "Joyful activation" called joyful_activation if the prompt file has that name.
-
-    Only where the right name is missing, and one name fits: with two we cannot tell which was meant.
-    """
-    right = {}
-    for name in response_schema:
-        written = [other for other in fields if other not in response_schema and plain_name(other) == plain_name(name)]
-        if name not in fields and len(written) == 1:
-            right.setdefault(written[0], []).append(name)
-    return {right[name][0] if len(right.get(name, ())) == 1 else name: value for name, value in fields.items()}
-
-
-def plain_name(name: str) -> str:
-    """Without the differences that do not matter: spaces, hyphens, underscores and capitals."""
-    return re.sub(r"[ _-]+", "_", name.strip(" ")).casefold()
 
 
 def check_fields(fields: dict[str, Any], response_schema: dict[str, Any]) -> str:

@@ -59,14 +59,17 @@ class LocalBackendTest(unittest.TestCase):
     def test_gpu_hours(self) -> None:
         # The first is Slurm's real record of a five-song run in November 2026.
         self.assertEqual(parse_sacct_gpu_time("558|billing=32,cpu=32,gres/gpu=1,mem=250G,node=1\n"), (558, 1))
-        self.assertEqual(parse_sacct_gpu_time("545|billing=4,cpu=4,mem=13480M,node=1\n"), (545, 0))
-        with mock.patch.object(LocalGpuClient, "_sacct", return_value="1800|cpu=64,gres/gpu=2,gres/gpu:a100=2\n"):
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="1800|cpu=64,gres/gpu=2,mem=500G\n")) as run:
             self.assertEqual(LocalGpuClient().gpu_time("slurm:1"),
                              {"gpu_hours": 1.0, "seconds": 1800, "gpus": 2, "source": "Slurm's record of the job"})
-        self.assertIsNone(LocalGpuClient().gpu_time(f"local:{self.tmp}")["gpu_hours"])  # no machine_info.json
+        # Another column, or a line for each step of the job, would give a wrong cost without an error.
+        self.assertEqual(run.call_args.args[0],
+                         ["sacct", "-j", "1", "-X", "--noheader", "--parsable2", "--format=ElapsedRaw,AllocTRES"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(LocalGpuClient().gpu_time(f"local:{self.tmp}")["gpu_hours"])  # no machine_info.json
         for ended in ("finished_at", "failed_at"):
             (self.tmp / "machine_info.json").write_text(json.dumps(
-                {"started_at": "2026-01-02T03:00:00.5+00:00", "gpu_count": 1, ended: "2026-01-02T03:15:00.5+00:00"}))
+                {"started_at": "2026-01-02T03:00:00+00:00", "gpu_count": 1, ended: "2026-01-02T03:15:00+00:00"}))
             self.assertEqual(LocalGpuClient().gpu_time(f"local:{self.tmp}")["gpu_hours"], 0.25)
 
     def test_completed_without_output_is_not_a_success(self) -> None:

@@ -128,22 +128,31 @@ class LocalGpuClient:
         return status == "JOB_STATE_SUCCEEDED"
 
     def gpu_time(self, job_id: str) -> dict[str, Any]:
-        """What a finished job cost: GPU hours are the hours it ran, loading the model included, times its GPUs."""
-        kind, _, ident = job_id.partition(":")
-        if kind == "slurm":
-            seconds, gpus = parse_sacct_gpu_time(self._sacct(ident, "ElapsedRaw,AllocTRES"))
-            source = "Slurm's record of the job"
-        else:
-            path = Path(ident) / MACHINE_INFO_FILENAME
-            machine = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-            ended = machine.get("finished_at") or machine.get("failed_at")
-            if not ended or "gpu_count" not in machine:  # e.g. it failed before the model was loaded
-                return {"gpu_hours": None, "source": f"unknown: not in {MACHINE_INFO_FILENAME}"}
-            seconds = round((datetime.fromisoformat(ended) - datetime.fromisoformat(machine["started_at"])).total_seconds())
-            gpus, source = machine["gpu_count"], MACHINE_INFO_FILENAME
+        """What a finished job cost: GPU hours are the hours it ran, loading the model included, times its GPUs.
+
+        Never an error: a cost that cannot be found must not keep the answers from being collected.
+        """
+        try:
+            seconds, gpus, source = self._gpu_seconds(job_id)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(f"GPU hours unknown for job {job_id}: {error}", file=sys.stderr)
+            return {"gpu_hours": None, "source": f"unknown: {error}"}
         return {"gpu_hours": round(seconds * gpus / 3600, 4), "seconds": seconds, "gpus": gpus, "source": source}
 
     # --- helpers -------------------------------------------------------------
+
+    def _gpu_seconds(self, job_id: str) -> tuple[int, int, str]:
+        """How long the job ran, on how many GPUs, and where that is written. ValueError if it is not there."""
+        kind, _, ident = job_id.partition(":")
+        if kind == "slurm":
+            return (*parse_sacct_gpu_time(self._sacct(ident, "ElapsedRaw,AllocTRES")), "Slurm's record of the job")
+        path = Path(ident) / MACHINE_INFO_FILENAME
+        machine = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        ended = machine.get("finished_at") or machine.get("failed_at")
+        if not ended or "gpu_count" not in machine:  # e.g. it failed before the model was loaded
+            raise ValueError(f"not in {MACHINE_INFO_FILENAME}")
+        ran = datetime.fromisoformat(ended) - datetime.fromisoformat(machine["started_at"])
+        return round(ran.total_seconds()), machine["gpu_count"], MACHINE_INFO_FILENAME
 
     def runner_command(self, output_dir: Path, python: str) -> list[str]:
         return [python, "-m", "music_flamingo", "run-folder", "--run", str(output_dir.resolve())]
@@ -234,6 +243,8 @@ def parse_sacct_state(stdout: str) -> str:
 
 def parse_sacct_gpu_time(stdout: str) -> tuple[int, int]:
     """Seconds and number of GPUs, from e.g. "558|billing=32,cpu=32,gres/gpu=1,mem=250G,node=1"."""
-    seconds, _, resources = stdout.strip().partition("\n")[0].partition("|")
-    gpus = re.search(r"\bgres/gpu=(\d+)", resources)
-    return int(seconds), int(gpus[1]) if gpus else 0  # none for a CPU-only job
+    record = stdout.strip().partition("\n")[0]
+    found = re.match(r"(\d+)\|.*\bgres/gpu=(\d+)", record)
+    if not found:
+        raise ValueError(f"no running time and GPU count in Slurm's record ({record or 'empty'})")
+    return int(found[1]), int(found[2])
