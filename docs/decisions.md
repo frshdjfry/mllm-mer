@@ -4,6 +4,29 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-24 — An answer written as a Python dictionary is read
+
+**Status:** in the code. **Deviation:** decided after seeing the first three answers of Music Flamingo 2601, and
+because of them. It changes the entry "One results table per experiment" of 2026-12-20, under which only JSON was read.
+
+**Decision.** `{'joy': 7}` is read like `{"joy": 7}`. This fourth repair is the same for every model and is counted
+in `repairs` as `python_dict`. It is only tried if the answer is not JSON. The whole answer must be one dictionary, or
+a list of them, holding only what JSON can hold. Text around it, calculations and a field given twice still make the
+answer `unexpected`. The text is never run as code. Ratings and `raw_answer` are never changed.
+
+**Why.**
+- In the first run (three EMMA clips, 2026-12-24) all three answers had all nine ratings under the right names, but
+  in single quotes, which JSON does not allow. All three were `unexpected`.
+- A retry would not help: this model does not sample at random, so it would probably write the same again.
+- The rule looks only at how an answer is written, so it cannot favour one rating over another.
+
+**Effect on earlier results.** We read 11,651 saved answers with the old and the new code. Only these three changed,
+from `unexpected` to `ok`. No Gemini, Qwen or GPT answer changed. The same two files of Qwen retries as below were
+compared without their prompt file: every answer in them is JSON, so the rule does not apply.
+
+**The first run.** One A100 (80 GB) for 4 min 53 s, or 0.081 GPU hours. Loading took about 3.5 minutes and the three
+answers 57 seconds. It reserved 17.3 GB of GPU memory at most; the README had said roughly 40.
+
 ## 2026-12-24 — A field name that differs only in spaces, hyphens or capitals is put right
 
 **Status:** in the code. Decided before any run of Music Flamingo 2601. It changes the entry "One results
@@ -128,7 +151,7 @@ at the prices of their day.
   one column, `extra_fields`. So does a field with the name of one of our own columns.
 - **One label per request** (`result`): ok, incomplete, empty, refused, cut_off, error, missing or
   unexpected.
-- **Two repairs (three since 2026-12-24), the same for every model, and counted:** a code block around the answer is
+- **Two repairs (four since 2026-12-24), the same for every model, and counted:** a code block around the answer is
   taken off, and a list holding one answer is opened. Any other text around the JSON makes the
   answer `unexpected`. It is kept and shown, not rescued by special code.
 - `run_info.json` counts each label and names the requests that are not ok.

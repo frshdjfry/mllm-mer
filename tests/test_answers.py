@@ -19,6 +19,9 @@ from answers import read_answer, read_failure  # noqa: E402
 REAL = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-19.jsonl").read_text().splitlines()]
 # Two real GPT-6.3 Astra answers of 2026-12-20 (batch output lines). Only the IDs are changed.
 REAL_GPT = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-20_gpt.jsonl").read_text().splitlines()]
+# Three real Music Flamingo 2601 answers of 2026-12-24. Only the songs' IDs are changed.
+REAL_FLAMINGO = [json.loads(line) for line in
+                 (REPO / "tests/fixtures/answers_2026-12-24_music_flamingo.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -64,6 +67,14 @@ class RealAnswersTest(unittest.TestCase):
         self.assertEqual(list(first.values.values()), [8, 5, 3, 12, 20, 80, 65, 1, 16])
         self.assertEqual((first.input_tokens, first.output_tokens, first.reasoning_tokens, first.reasoning), (1120, 52, 0, ""))
 
+    def test_music_flamingo_writes_a_python_dictionary(self) -> None:
+        answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_FLAMINGO]
+        self.assertEqual([(a.result, a.repairs, a.note, a.finish_reason) for a in answers], [("ok", "python_dict", "", "STOP")] * 3)
+        self.assertEqual([list(a.values.values()) for a in answers], [
+            [20, 10, 10, 20, 10, 50, 30, 0, 10], [70, 60, 30, 40, 20, 10, 50, 10, 30], [70, 60, 40, 60, 50, 50, 40, 30, 20]])
+        self.assertTrue(answers[0].raw_answer.startswith("{'wonder': 20"))  # kept as the model wrote it
+        self.assertEqual((answers[0].input_tokens, answers[0].output_tokens, answers[0].reasoning_tokens), (1412, 76, None))
+
 
 class LabelTest(unittest.TestCase):
     def check(self, text: str, result: str, note: str = "", repairs: str = "none", schema: dict | None = None,
@@ -73,7 +84,7 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(answer.raw_answer, text)
         return answer
 
-    def test_the_two_repairs(self) -> None:
+    def test_a_code_block_and_a_list_of_one(self) -> None:
         for text, repairs in (('{"joy": 7}', "none"), (' \n{"joy": 7}\n', "none"), ('```json\n{"joy": 7}\n```', "code_block"),
                               ('```\n{"joy": 7}\n```\n', "code_block"), ('[{"joy": 7}]', "list"),
                               ('```json\n[{"joy": 7}]\n```', "code_block+list")):
@@ -105,6 +116,25 @@ class LabelTest(unittest.TestCase):
             self.assertIn(name, answer.raw_answer)
         self.check('```json\n[{"joyful activation": 7}]\n```', "ok", repairs="code_block+list+field_name", schema=schema)
         self.check('{"joyful activation": "7"}', "incomplete", 'wrong type: joyful_activation ("7")', "field_name", schema)
+
+    def test_a_python_dictionary(self) -> None:
+        for text, repairs in (("{'joy': 7}", "python_dict"), ('{"joy": 7,}', "python_dict"), ("[{'joy': 7}]", "python_dict+list"),
+                              ("```python\n{'joy': 7}\n```", "code_block+python_dict"), ("{'Joy': 7}", "python_dict+field_name")):
+            self.assertEqual(self.check(text, "ok", repairs=repairs).values, {"joy": 7})
+        for text, kind, value in (("{'joy': -1.5}", "number", -1.5), ("{'joy': True}", "boolean", True),
+                                  ("{'joy': \"it's \\d\"}", "string", "it's \\d")):
+            self.assertEqual(self.check(text, "ok", repairs="python_dict", schema={"joy": kind}).values, {"joy": value})
+        # The other rules hold as for JSON.
+        self.check("{'joy': '7'}", "incomplete", 'wrong type: joy ("7")', "python_dict")
+        self.check("{'joy': None}", "incomplete", "wrong type: joy (null)", "python_dict")
+        self.check("{'joy': 7, 'joy': 8}", "unexpected", "given more than once: joy")
+        self.check("[{'joy': 7}, {'joy': 8}]", "unexpected", "a list of 2, not one answer", "python_dict")
+
+    def test_other_python_is_not_read(self) -> None:
+        for text in ("{'joy': 7} I hope this helps!", "Ratings: {'joy': 7}", "{'joy': 7}  # happy", "{'joy': 7", "{'joy': 3 + 4}",
+                     "{'joy': int('7')}", "{'joy': nan}", "{'joy': (7,)}", "{'joy': {7}}", "{'joy': 7j}", "{'joy': b'7'}", "{1: 7}",
+                     "{'joy', 7}", "{**{'joy': 7}}", "['joy', 7]", "[7,]", "{'a':" * 100_000 + "}" * 100_000):
+            self.assertEqual(self.check(text, "unexpected", "not JSON, or other text around it").values, {})
 
     def test_other_names_are_not_guessed(self) -> None:
         missing, schema = "missing: joyful_activation", {"joyful_activation": "number"}

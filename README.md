@@ -9,7 +9,7 @@ to every model:
 | Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
 | GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
-| Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` (not run yet) |
+| Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` |
 
 Why things are as they are: `docs/decisions.md`. Every field of the request file:
 `docs/request-schema.md`. Every label and column of the results table: `docs/results-table.md`.
@@ -140,9 +140,9 @@ answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
 
 ### Music Flamingo
 
-Needs a GPU with roughly 40 GB of memory, and the pinned environment in
-`requirements-music-flamingo.txt` on that computer. The model is for non-commercial research
-only (NVIDIA OneWay Noncommercial License).
+Needs a GPU and the pinned environment in `requirements-music-flamingo.txt` on that computer. Three
+clips of 22 to 68 seconds took 17.3 GB of GPU memory at most; longer songs have not been tried. The
+model is for non-commercial research only (NVIDIA OneWay Noncommercial License).
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`

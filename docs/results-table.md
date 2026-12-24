@@ -66,12 +66,13 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 
 ## `repairs`: what was put right before reading
 
-The same three repairs for every model. They change the wrapping or a field's name, never a value.
+The same four repairs for every model. They change the wrapping, the way of writing or a field's name, never a value.
 
 | `repairs` | Meaning |
 |---|---|
 | `none` | Read as it was, or there was nothing to read. |
 | `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
+| `python_dict` | The answer was written as a Python dictionary instead of JSON, e.g. `{'joy': 7}` with single quotes, or with a comma after the last value. It was read as one. |
 | `list` | The answer was a list holding exactly one object. The object was taken out. |
 | `field_name` | A field had the right name but for spaces, hyphens, underscores or capitals, e.g. `joyful activation` for `joyful_activation`. It was given the right name. |
 | `code_block+list`, ... | More than one of these. |

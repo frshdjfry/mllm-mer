@@ -3,7 +3,7 @@
     raw_output.jsonl, one line          ->  read_answer   ->  Answer
     rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
 
-The labels and the three repairs are the same for every model, and are defined in
+The labels and the four repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
@@ -12,9 +12,11 @@ Nothing here changes a file. An answer that does not fit is labelled, never resc
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -178,7 +180,10 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 
 
 def read_json(text: str) -> tuple[Any, str]:
-    """The JSON in an answer, taken out of a code block and a list of one, and which of the two it was in. ValueError if it is not JSON."""
+    """What an answer holds, and what was put right to read it: a code block, Python's way of writing, a list of one.
+
+    ValueError if it cannot be read.
+    """
     repairs = []
     text = text.strip()
     inside = CODE_BLOCK.fullmatch(text)
@@ -188,13 +193,50 @@ def read_json(text: str) -> tuple[Any, str]:
     try:
         content = json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
     except json.JSONDecodeError:
-        raise ValueError("not JSON, or other text around it") from None
+        content = read_python(text)
+        repairs.append("python_dict")
     except RecursionError:  # e.g. a model that repeats "[" until its length limit
         raise ValueError("too many brackets inside each other to read") from None
     if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
         content = content[0]
         repairs.append("list")
     return content, "+".join(repairs) or "none"
+
+
+def read_python(text: str) -> Any:
+    """An answer written as a Python dictionary, or a list of them: {'joy': 7} instead of {"joy": 7}.
+
+    ValueError if it is anything else. The text is only read, never run as code.
+    """
+    problem, text = "not JSON, or other text around it", text.strip()
+    if (text[:1], text[-1:]) not in (("{", "}"), ("[", "]")):
+        raise ValueError(problem)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # e.g. about a backslash inside a text
+            tree = ast.parse(text, mode="eval").body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        raise ValueError(problem) from None
+
+    def value_of(node: ast.AST) -> Any:
+        """Only what JSON can hold too: no calculations, names, sets or the like."""
+        if isinstance(node, ast.Dict):
+            names = [value_of(key) for key in node.keys]
+            if all(isinstance(name, str) for name in names):
+                return without_repeats(list(zip(names, map(value_of, node.values))))
+        elif isinstance(node, ast.List):
+            return [value_of(item) for item in node.elts]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, type(None))):  # bool is an int
+            return node.value
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+            if type(node.operand.value) in (int, float):
+                return -node.operand.value
+        raise ValueError(problem)
+
+    content = value_of(tree)
+    if isinstance(content, dict) or (content and all(isinstance(item, dict) for item in content)):
+        return content
+    raise ValueError(problem)
 
 
 def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
