@@ -64,16 +64,17 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 | `answers_to_no_request` | IDs of answers that belong to no request of ours. This should be empty. |
 | `tokens` | The input, output and reasoning tokens of the whole run, and how many answers had a count. Use these for what a run took, not the sum of a column in `results.csv`: that shows one attempt per request. A retry has its own total. |
 
-## `repairs`: what was taken off before reading
+## `repairs`: what was put right before reading
 
-The same two repairs for every model. They change the wrapping, never a value.
+The same three repairs for every model. They change the wrapping or a field's name, never a value.
 
 | `repairs` | Meaning |
 |---|---|
 | `none` | Read as it was, or there was nothing to read. |
 | `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
 | `list` | The answer was a list holding exactly one object. The object was taken out. |
-| `code_block+list` | Both. |
+| `field_name` | A field had the right name but for spaces, hyphens, underscores or capitals, e.g. `joyful activation` for `joyful_activation`. It was given the right name. |
+| `code_block+list`, ... | More than one of these. |
 
 ## Columns
 
@@ -110,8 +111,8 @@ The same two repairs for every model. They change the wrapping, never a value.
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
 | `reasoning` | Qwen: its reasoning. Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
-Field names must match exactly: `joyful activation` is not `joyful_activation`. It goes to
-`extra_fields`, and the row is `incomplete`.
+**Field names.** The repair `field_name` is only made if the right name is missing and exactly one field fits
+it. Any other name, such as `joy` for `joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.
 
 ## Retries
 

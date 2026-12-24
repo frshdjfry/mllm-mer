@@ -3,7 +3,7 @@
     raw_output.jsonl, one line          ->  read_answer   ->  Answer
     rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
 
-The labels and the two repairs are the same for every model, and are defined in
+The labels and the three repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
@@ -156,6 +156,9 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
         content, repairs, problem = None, "none", str(error)
 
     fields = content if isinstance(content, dict) else {}
+    respelt = match_names(fields, response_schema)
+    if respelt != fields:
+        fields, repairs = respelt, "field_name" if repairs == "none" else f"{repairs}+field_name"
     wrong = check_fields(fields, response_schema)
     if fields and not wrong:
         return "ok", "", repairs, fields
@@ -175,7 +178,7 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 
 
 def read_json(text: str) -> tuple[Any, str]:
-    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON."""
+    """The JSON in an answer, taken out of a code block and a list of one, and which of the two it was in. ValueError if it is not JSON."""
     repairs = []
     text = text.strip()
     inside = CODE_BLOCK.fullmatch(text)
@@ -206,6 +209,24 @@ def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def not_a_number(constant: str) -> None:
     """Python accepts NaN and Infinity, which are not JSON."""
     raise ValueError(f"{constant} is not JSON")
+
+
+def match_names(fields: dict[str, Any], response_schema: dict[str, Any]) -> dict[str, Any]:
+    """The same fields and values, with "Joyful activation" called joyful_activation if the prompt file has that name.
+
+    Only where the right name is missing, and one name fits: with two we cannot tell which was meant.
+    """
+    right = {}
+    for name in response_schema:
+        written = [other for other in fields if other not in response_schema and plain_name(other) == plain_name(name)]
+        if name not in fields and len(written) == 1:
+            right.setdefault(written[0], []).append(name)
+    return {right[name][0] if len(right.get(name, ())) == 1 else name: value for name, value in fields.items()}
+
+
+def plain_name(name: str) -> str:
+    """Without the differences that do not matter: spaces, hyphens, underscores and capitals."""
+    return re.sub(r"[ _-]+", "_", name.strip(" ")).casefold()
 
 
 def check_fields(fields: dict[str, Any], response_schema: dict[str, Any]) -> str:

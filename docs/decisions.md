@@ -4,6 +4,27 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-24 — A field name that differs only in spaces, hyphens or capitals is put right
+
+**Status:** in the code. Decided before any run of Music Flamingo 2601. It changes the entry "One results
+table per experiment" of 2026-12-20, under which names had to match exactly.
+
+**Decision.** `joyful activation` counts as `joyful_activation`. This third repair is the same for every
+model and is counted in `repairs` as `field_name`. It is only made if the right name is missing and exactly
+one field fits it. A different word, such as `joy`, still makes the row `incomplete`. Ratings and
+`raw_answer` are never changed.
+
+**Why.**
+- In a five-song run in November 2026 the original Music Flamingo checkpoint wrote `joyful activation` in all
+  five answers. What it meant is clear, and every rating was there.
+- Such an answer would be `incomplete`, and the retry would not help: this model does not sample at random, so
+  it would probably write the same again.
+
+**Effect on earlier results.** We read 11,648 saved answers with the old and the new code. 28 changed, from
+`incomplete` to `ok`, all in the small tests of the original Music Flamingo checkpoint (November 2026). No
+Gemini, Qwen or GPT answer changed. Two small files of Qwen retries were not checked, because their prompt
+file is not beside them.
+
 ## 2026-12-20 — How GPT-6.3 Astra runs
 
 **Status:** in the code. Tested with three real songs, 2026-12-20: all `ok`. Refusals, cut-off answers, errors and
@@ -92,7 +113,7 @@ at the prices of their day.
   one column, `extra_fields`. So does a field with the name of one of our own columns.
 - **One label per request** (`result`): ok, incomplete, empty, refused, cut_off, error, missing or
   unexpected.
-- **Two repairs, the same for every model, and counted:** a code block around the answer is
+- **Two repairs (three since 2026-12-24), the same for every model, and counted:** a code block around the answer is
   taken off, and a list holding one answer is opened. Any other text around the JSON makes the
   answer `unexpected`. It is kept and shown, not rescued by special code.
 - `run_info.json` counts each label and names the requests that are not ok.

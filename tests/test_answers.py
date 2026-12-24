@@ -96,9 +96,25 @@ class LabelTest(unittest.TestCase):
     def test_incomplete(self) -> None:
         both = {"joy": "number", "power": "number"}
         self.assertEqual(self.check('{"joy": 7}', "incomplete", "missing: power", schema=both).values, {"joy": 7})
-        misspelt = self.check('{"joyful activation": 7}', "incomplete", "missing: joyful_activation",
-                              schema={"joyful_activation": "number"})
-        self.assertEqual((misspelt.values, misspelt.extra_fields), ({}, {"joyful activation": 7}))
+
+    def test_a_field_name_with_other_spaces_hyphens_or_capitals(self) -> None:
+        schema = {"joyful_activation": "number"}
+        for name in ("joyful activation", "joyful-activation", "Joyful Activation", " joyful_activation "):
+            answer = self.check(json.dumps({name: 7}), "ok", repairs="field_name", schema=schema)
+            self.assertEqual((answer.values, answer.extra_fields), ({"joyful_activation": 7}, {}))
+            self.assertIn(name, answer.raw_answer)
+        self.check('```json\n[{"joyful activation": 7}]\n```', "ok", repairs="code_block+list+field_name", schema=schema)
+        self.check('{"joyful activation": "7"}', "incomplete", 'wrong type: joyful_activation ("7")', "field_name", schema)
+
+    def test_other_names_are_not_guessed(self) -> None:
+        missing, schema = "missing: joyful_activation", {"joyful_activation": "number"}
+        for text in ('{"joy": 7}', '{"joyfulactivation": 7}', '{"joyful activation": 7, "Joyful_activation": 8}'):
+            answer = self.check(text, "incomplete", missing, schema=schema)
+            self.assertEqual((answer.values, answer.extra_fields), ({}, json.loads(text)))
+        both = self.check('{"joyful_activation": 7, "joyful activation": 8}', "ok", schema=schema)
+        self.assertEqual((both.values, both.extra_fields), ({"joyful_activation": 7}, {"joyful activation": 8}))
+        # Two of our own names that differ only in this way: which was meant?
+        self.check('{"A b": 7}', "incomplete", "missing: a_b, a-b", schema={"a_b": "number", "a-b": "number"})
 
     def test_types(self) -> None:
         for kind, right, wrong in (("number", ["7", "7.5", "-1"], ['"71"', "null", "true", "1e999", "[7]"]),
