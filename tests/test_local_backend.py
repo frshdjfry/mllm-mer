@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from collect import run_collect_results  # noqa: E402
-from local_backend import LocalGpuClient, parse_sacct_state  # noqa: E402
+from local_backend import LocalGpuClient, parse_sacct_gpu_time, parse_sacct_state  # noqa: E402
 from registry import append_registry_record, read_registry  # noqa: E402
 from schemas import BatchJobRecord  # noqa: E402
 
@@ -54,6 +55,22 @@ class LocalBackendTest(unittest.TestCase):
         # Paused, preempted or unknown states are not the end of the job: collect checks again later.
         for paused in ("SUSPENDED", "PREEMPTED", "STOPPED", "RESIZING", "SOME_FUTURE_STATE"):
             self.assertFalse(LocalGpuClient().job_is_finished(parse_sacct_state(paused)), paused)
+
+    def test_gpu_hours(self) -> None:
+        # The first is Slurm's real record of a five-song run in November 2026.
+        self.assertEqual(parse_sacct_gpu_time("558|billing=32,cpu=32,gres/gpu=1,mem=250G,node=1\n"), (558, 1))
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="1800|cpu=64,gres/gpu=2,mem=500G\n")) as run:
+            self.assertEqual(LocalGpuClient().gpu_time("slurm:1"),
+                             {"gpu_hours": 1.0, "seconds": 1800, "gpus": 2, "source": "Slurm's record of the job"})
+        # Another column, or a line for each step of the job, would give a wrong cost without an error.
+        self.assertEqual(run.call_args.args[0],
+                         ["sacct", "-j", "1", "-X", "--noheader", "--parsable2", "--format=ElapsedRaw,AllocTRES"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(LocalGpuClient().gpu_time(f"local:{self.tmp}")["gpu_hours"])  # no machine_info.json
+        for ended in ("finished_at", "failed_at"):
+            (self.tmp / "machine_info.json").write_text(json.dumps(
+                {"started_at": "2026-01-02T03:00:00+00:00", "gpu_count": 1, ended: "2026-01-02T03:15:00+00:00"}))
+            self.assertEqual(LocalGpuClient().gpu_time(f"local:{self.tmp}")["gpu_hours"], 0.25)
 
     def test_completed_without_output_is_not_a_success(self) -> None:
         with mock.patch.object(LocalGpuClient, "_sacct_state", return_value="JOB_STATE_SUCCEEDED"):

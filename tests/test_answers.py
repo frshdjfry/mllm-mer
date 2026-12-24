@@ -19,6 +19,9 @@ from answers import read_answer, read_failure  # noqa: E402
 REAL = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-19.jsonl").read_text().splitlines()]
 # Two real GPT-6.3 Astra answers of 2026-12-20 (batch output lines). Only the IDs are changed.
 REAL_GPT = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12-20_gpt.jsonl").read_text().splitlines()]
+# Three real Music Flamingo 2601 answers of 2026-12-24. Only the songs' IDs are changed.
+REAL_FLAMINGO = [json.loads(line) for line in
+                 (REPO / "tests/fixtures/answers_2026-12-24_music_flamingo.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -64,6 +67,14 @@ class RealAnswersTest(unittest.TestCase):
         self.assertEqual(list(first.values.values()), [8, 5, 3, 12, 20, 80, 65, 1, 16])
         self.assertEqual((first.input_tokens, first.output_tokens, first.reasoning_tokens, first.reasoning), (1120, 52, 0, ""))
 
+    def test_music_flamingo_writes_single_quotes(self) -> None:
+        answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_FLAMINGO]
+        self.assertEqual([(a.result, a.repairs, a.note, a.finish_reason) for a in answers], [("ok", "single_quotes", "", "STOP")] * 3)
+        self.assertEqual([list(a.values.values()) for a in answers], [
+            [20, 10, 10, 20, 10, 50, 30, 0, 10], [70, 60, 30, 40, 20, 10, 50, 10, 30], [70, 60, 40, 60, 50, 50, 40, 30, 20]])
+        self.assertTrue(answers[0].raw_answer.startswith("{'wonder': 20"))  # kept as the model wrote it
+        self.assertEqual((answers[0].input_tokens, answers[0].output_tokens, answers[0].reasoning_tokens), (1412, 76, None))
+
 
 class LabelTest(unittest.TestCase):
     def check(self, text: str, result: str, note: str = "", repairs: str = "none", schema: dict | None = None,
@@ -75,9 +86,12 @@ class LabelTest(unittest.TestCase):
 
     def test_the_two_repairs(self) -> None:
         for text, repairs in (('{"joy": 7}', "none"), (' \n{"joy": 7}\n', "none"), ('```json\n{"joy": 7}\n```', "code_block"),
-                              ('```\n{"joy": 7}\n```\n', "code_block"), ('[{"joy": 7}]', "list"),
-                              ('```json\n[{"joy": 7}]\n```', "code_block+list")):
+                              ('```\n{"joy": 7}\n```\n', "code_block"), ("{'joy': 7}", "single_quotes"),
+                              ("```json\n{'joy': 7}\n```", "code_block+single_quotes")):
             self.assertEqual(self.check(text, "ok", repairs=repairs).values, {"joy": 7})
+        # The other rules hold after a repair too.
+        self.check("{'joy': 7, 'joy': 8}", "unexpected", "given more than once: joy")
+        self.check("{'joy': 7} I hope this helps!", "unexpected", "not JSON, or other text around it")
 
     def test_empty(self) -> None:
         self.check("", "empty", "no text")
@@ -96,9 +110,6 @@ class LabelTest(unittest.TestCase):
     def test_incomplete(self) -> None:
         both = {"joy": "number", "power": "number"}
         self.assertEqual(self.check('{"joy": 7}', "incomplete", "missing: power", schema=both).values, {"joy": 7})
-        misspelt = self.check('{"joyful activation": 7}', "incomplete", "missing: joyful_activation",
-                              schema={"joyful_activation": "number"})
-        self.assertEqual((misspelt.values, misspelt.extra_fields), ({}, {"joyful activation": 7}))
 
     def test_types(self) -> None:
         for kind, right, wrong in (("number", ["7", "7.5", "-1"], ['"71"', "null", "true", "1e999", "[7]"]),
@@ -118,7 +129,7 @@ class LabelTest(unittest.TestCase):
         around = "not JSON, or other text around it"
         for text, note in (('Here are my ratings:\n```json\n{"joy": 7}\n```', around), ('{"joy": 7} I hope this helps!', around),
                            ("I would say 7.", around), ('{"joy": 7', around), ('{"joy": NaN}', "NaN is not JSON"),
-                           ('[{"joy": 7}, {"joy": 8}]', "a list of 2, not one answer"),
+                           ('[{"joy": 7}]', "a list of 1, not one answer"),
                            ('{"joy": 7, "joy": 8}', "given more than once: joy"),
                            ("7", "JSON, but not an object with fields")):
             self.assertEqual(self.check(text, "unexpected", note).values, {})
@@ -174,7 +185,7 @@ class GptTest(unittest.TestCase):
         self.assertEqual((answer.input_tokens, answer.output_tokens, answer.reasoning_tokens), (100, 20, 70))
 
     def test_the_same_labels_and_repairs_as_for_other_models(self) -> None:
-        for text, result, repairs in (('```json\n[{"joy": 7}]\n```', "ok", "code_block+list"), ('{"sad": 1}', "incomplete", "none"),
+        for text, result, repairs in (('```json\n{"joy": 7}\n```', "ok", "code_block"), ('{"sad": 1}', "incomplete", "none"),
                                       ("", "empty", "none"), ("I would say 7.", "unexpected", "none")):
             answer = read_answer(gpt_line(text), JOY)
             self.assertEqual((answer.result, answer.repairs), (result, repairs))

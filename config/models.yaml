@@ -212,7 +212,7 @@ models:
     backend: music-flamingo
     model_name: nvidia/music-flamingo-2601-hf
     revision: 6b5be086d52f65a1e204cb0faf70bf54e2741ecd
-    tested: false
+    tested: true
     settings_sent: {}
     thoughts_returned: unknown      # the model card mentions reasoning but not how to get it
     documented_defaults:

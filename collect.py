@@ -84,6 +84,9 @@ def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_
     if not run_folder and not (experiment_folder / "request_metadata.csv").is_file():
         raise ValueError(f"the folder of job {record.job_id} is not in {local_artifacts_root}; was it renamed or moved?")
 
+    if run_folder and record.backend == "music-flamingo":  # also for a failed job, which used the GPU too
+        save_run_status(run_folder, status, gpu_time=client.gpu_time(record.job_id))
+
     rejected = client.why_rejected(record.job_id) if record.backend == "openai" else ""
     if rejected:  # no song was processed, so the run counts as not sent
         save_run_status(run_folder, NOT_SENT, error=f"OpenAI rejected the request file: {rejected}")

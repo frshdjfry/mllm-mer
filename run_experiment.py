@@ -467,6 +467,7 @@ def start_on_gpu(
     if client.launcher == "slurm":
         return
     # It ran here and has ended, so there is nothing for collect-results to wait for.
+    save_run_status(folder, job.status, gpu_time=client.gpu_time(job.job_id))
     if job.status == SUCCEEDED:
         save_run_output(folder, (folder / RAW_OUTPUT).read_text(encoding="utf-8"), SUCCEEDED)
     mark_job_collected(registry_path, job.job_id, job.status)
@@ -822,5 +823,5 @@ def save_run_output(folder: Path, output_text: str, status: str) -> str:
     return update_table(folder)
 
 
-def save_run_status(folder: Path, status: str, **others: str) -> None:
+def save_run_status(folder: Path, status: str, **others: Any) -> None:
     save_json({**read_json(folder / RUN_INFO), "status": status, **others}, folder / RUN_INFO)

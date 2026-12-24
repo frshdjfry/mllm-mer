@@ -17,10 +17,11 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from music_flamingo import FAILURE_FILENAME
+from music_flamingo import FAILURE_FILENAME, MACHINE_INFO_FILENAME
 from schemas import BatchJobSubmission, utc_now_iso
 
 REPO_DIR = Path(__file__).resolve().parent
@@ -126,7 +127,32 @@ class LocalGpuClient:
     def job_succeeded(self, status: str) -> bool:
         return status == "JOB_STATE_SUCCEEDED"
 
+    def gpu_time(self, job_id: str) -> dict[str, Any]:
+        """What a finished job cost: GPU hours are the hours it ran, loading the model included, times its GPUs.
+
+        Never an error: a cost that cannot be found must not keep the answers from being collected.
+        """
+        try:
+            seconds, gpus, source = self._gpu_seconds(job_id)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(f"GPU hours unknown for job {job_id}: {error}", file=sys.stderr)
+            return {"gpu_hours": None, "source": f"unknown: {error}"}
+        return {"gpu_hours": round(seconds * gpus / 3600, 4), "seconds": seconds, "gpus": gpus, "source": source}
+
     # --- helpers -------------------------------------------------------------
+
+    def _gpu_seconds(self, job_id: str) -> tuple[int, int, str]:
+        """How long the job ran, on how many GPUs, and where that is written. ValueError if it is not there."""
+        kind, _, ident = job_id.partition(":")
+        if kind == "slurm":
+            return (*parse_sacct_gpu_time(self._sacct(ident, "ElapsedRaw,AllocTRES")), "Slurm's record of the job")
+        path = Path(ident) / MACHINE_INFO_FILENAME
+        machine = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        ended = machine.get("finished_at") or machine.get("failed_at")
+        if not ended or "gpu_count" not in machine:  # e.g. it failed before the model was loaded
+            raise ValueError(f"not in {MACHINE_INFO_FILENAME}")
+        ran = datetime.fromisoformat(ended) - datetime.fromisoformat(machine["started_at"])
+        return round(ran.total_seconds()), machine["gpu_count"], MACHINE_INFO_FILENAME
 
     def runner_command(self, output_dir: Path, python: str) -> list[str]:
         return [python, "-m", "music_flamingo", "run-folder", "--run", str(output_dir.resolve())]
@@ -173,13 +199,16 @@ class LocalGpuClient:
             return "JOB_STATE_FAILED"
         return "JOB_STATE_RUNNING"
 
+    @classmethod
+    def _sacct_state(cls, slurm_id: str) -> str:
+        return parse_sacct_state(cls._sacct(slurm_id, "State"))
+
     @staticmethod
-    def _sacct_state(slurm_id: str) -> str:
-        completed = subprocess.run(
-            ["sacct", "-j", slurm_id, "-X", "--noheader", "--format=State"],
+    def _sacct(slurm_id: str, columns: str) -> str:
+        return subprocess.run(
+            ["sacct", "-j", slurm_id, "-X", "--noheader", "--parsable2", f"--format={columns}"],
             check=True, capture_output=True, text=True,
-        )
-        return parse_sacct_state(completed.stdout)
+        ).stdout
 
 
 def load_machine_config(path: str | Path) -> dict[str, Any]:
@@ -210,3 +239,12 @@ def parse_sacct_state(stdout: str) -> str:
     if state in _SLURM_FAILED:
         return "JOB_STATE_FAILED"
     return _SLURM_STATES.get(state, _NOT_FINISHED)
+
+
+def parse_sacct_gpu_time(stdout: str) -> tuple[int, int]:
+    """Seconds and number of GPUs, from e.g. "558|billing=32,cpu=32,gres/gpu=1,mem=250G,node=1"."""
+    record = stdout.strip().partition("\n")[0]
+    found = re.match(r"(\d+)\|.*\bgres/gpu=(\d+)", record)
+    if not found:
+        raise ValueError(f"no running time and GPU count in Slurm's record ({record or 'empty'})")
+    return int(found[1]), int(found[2])

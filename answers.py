@@ -7,7 +7,7 @@ The labels and the two repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
-Nothing here changes a file. An answer that does not fit is labelled, never rescued.
+Nothing here changes a file. An answer that still does not fit is labelled, for a person to look at.
 """
 
 from __future__ import annotations
@@ -175,7 +175,10 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 
 
 def read_json(text: str) -> tuple[Any, str]:
-    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON."""
+    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON.
+
+    Both repairs are for answers that models of ours really gave. Anything else is flagged, not guessed.
+    """
     repairs = []
     text = text.strip()
     inside = CODE_BLOCK.fullmatch(text)
@@ -183,15 +186,23 @@ def read_json(text: str) -> tuple[Any, str]:
         text = inside[1]
         repairs.append("code_block")
     try:
-        content = json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
+        try:
+            content = strict_json(text)
+        except json.JSONDecodeError:
+            if '"' in text:
+                raise
+            content = strict_json(text.replace("'", '"'))
+            repairs.append("single_quotes")
     except json.JSONDecodeError:
         raise ValueError("not JSON, or other text around it") from None
     except RecursionError:  # e.g. a model that repeats "[" until its length limit
         raise ValueError("too many brackets inside each other to read") from None
-    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
-        content = content[0]
-        repairs.append("list")
     return content, "+".join(repairs) or "none"
+
+
+def strict_json(text: str) -> Any:
+    """Python's reader, without the three things that it allows and we do not: repeated fields, NaN and Infinity."""
+    return json.loads(text, object_pairs_hook=without_repeats, parse_constant=not_a_number)
 
 
 def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

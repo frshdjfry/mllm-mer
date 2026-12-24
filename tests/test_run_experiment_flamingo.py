@@ -80,7 +80,7 @@ class FlamingoRunTest(unittest.TestCase):
 
     def send(self, config: Path, run) -> Path:
         """run stands in for subprocess.run, which would start Slurm or the model."""
-        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess)
+        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess, SubprocessError=subprocess.SubprocessError)
         with mock.patch.object(local_backend, "subprocess", fake):
             return send_run(self.prepare(), LocalGpuClient(load_machine_config(config)), self.registry, now=NOW)
 
@@ -107,6 +107,7 @@ class FlamingoRunTest(unittest.TestCase):
 
         def collect(state: str) -> list[str]:
             with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value=state), \
+                    mock.patch.object(local_backend.LocalGpuClient, "_sacct", return_value="558|cpu=32,gres/gpu=1\n"), \
                     contextlib.redirect_stderr(io.StringIO()):
                 return run_collect_results(self.registry, self.root, None, "global")
 
@@ -114,7 +115,26 @@ class FlamingoRunTest(unittest.TestCase):
         self.run_model()
         self.assertEqual(collect("JOB_STATE_SUCCEEDED"), [EXPERIMENT])
         self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}))
+        self.assertEqual((self.info()["gpu_time"]["gpu_hours"], self.info()["gpu_time"]["seconds"]), (0.155, 558))
         self.assertEqual(self.info()["models_served"], ["nvidia/music-flamingo-2601-hf@6b5be086d52f65a1e204cb0faf70bf54e2741ecd"])
+
+    def test_a_failed_job_still_records_its_gpu_time(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value="JOB_STATE_FAILED"), \
+                mock.patch.object(local_backend.LocalGpuClient, "_sacct", return_value="3600|gres/gpu=1\n"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])
+        self.assertEqual((self.info()["status"], self.info()["gpu_time"]["gpu_hours"]), ("JOB_STATE_FAILED", 1.0))
+
+    def test_unknown_gpu_hours_do_not_keep_the_answers_from_being_collected(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        self.run_model()
+        with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value="JOB_STATE_SUCCEEDED"), \
+                mock.patch.object(local_backend.LocalGpuClient, "_sacct", return_value=""), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [EXPERIMENT])
+        self.assertEqual((self.info()["results"], self.info()["gpu_time"]["gpu_hours"]), ({"ok": 2}, None))
+        self.assertIn("GPU hours unknown", errors.getvalue())
 
     def test_the_model_answers_each_request_about_its_own_song(self) -> None:
         self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
@@ -149,8 +169,10 @@ class FlamingoRunTest(unittest.TestCase):
         return run
 
     def test_running_here_needs_no_collecting(self) -> None:
-        self.send(self.local_config, self.run_here(fake_answer))
+        self.send(self.local_config, self.run_here(lambda conversation: {**fake_answer(conversation), "peak_gpu_memory_gb": 17.3}))
         self.assertEqual((self.info()["status"], self.info()["results"]), ("JOB_STATE_SUCCEEDED", {"ok": 2}))
+        self.assertIn("gpu_time", self.info())
+        self.assertEqual(json.loads((self.run_folder / "machine_info.json").read_text())["peak_gpu_memory_gb"], 17.3)
         self.assertEqual(read_registry(self.registry)[0].result_collected, "true")
 
     def test_a_retry_runs_on_the_same_machine_and_warns(self) -> None:
@@ -166,7 +188,7 @@ class FlamingoRunTest(unittest.TestCase):
         """Send a retry of the first run, with run in place of the model. Returns its folder."""
         first, now = self.experiment / "runs" / f"{MODEL}__20260102T0304", NOW.replace(day=2 + number)
         self.run_folder = first.with_name(f"{MODEL}__{now:%Y%m%dT%H%M}")  # where run_model writes
-        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess)
+        fake = types.SimpleNamespace(run=run, CompletedProcess=subprocess.CompletedProcess, SubprocessError=subprocess.SubprocessError)
         with mock.patch.object(local_backend, "subprocess", fake):
             send_run(prepare_retry(EXPERIMENT, first.name, self.root), LocalGpuClient(self.info_of(first)["machine_config"]), self.registry, now=now)
         return self.run_folder
@@ -335,7 +357,10 @@ class FlamingoRunTest(unittest.TestCase):
             shape = property(lambda self: (1, len(self.row)))
             def __getitem__(self, key): return Tokens(self.row[key[1]]) if isinstance(key[1], slice) else self.row[key[1]]
 
-        settings = types.SimpleNamespace(eos_token_id=9, to_dict=lambda: {"max_new_tokens": 2048})
+        settings = types.SimpleNamespace(
+            eos_token_id=9, to_dict=lambda: {"max_new_tokens": 2048, "do_sample": None, "top_k": 5},
+            _get_default_generation_params=lambda: {"do_sample": False, "temperature": 1.0, "top_p": 1.0, "top_k": 50,
+                                                    "num_beams": 1, "repetition_penalty": 1.0, "max_length": 20})
         model = mock.MagicMock(device="cuda:0", dtype="bf16", generation_config=settings)
         processor = mock.MagicMock()
         processor.batch_decode.return_value = ["an answer"]
@@ -348,19 +373,25 @@ class FlamingoRunTest(unittest.TestCase):
         loaders = {name: types.SimpleNamespace(from_pretrained=mock.Mock(return_value=value))
                    for name, value in (("AutoProcessor", processor), ("MusicFlamingoForConditionalGeneration", model))}
         torch = types.SimpleNamespace(__version__="t", version=types.SimpleNamespace(cuda=""),
-                                      cuda=types.SimpleNamespace(is_available=lambda: False))
+                                      cuda=types.SimpleNamespace(
+                                          is_available=lambda: False, device_count=lambda: 2, max_memory_reserved=lambda gpu: 10e9 + gpu * 1e9))
         entry = load_model(MODEL)
         with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
             answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
             for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
                 model.generate.return_value = Tokens([1, 2, 7, 8, end])
-                self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason})
+                self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason,
+                                              "peak_gpu_memory_gb": 21.0})
         for loader in loaders.values():
             self.assertEqual(loader.from_pretrained.call_args.args, ("nvidia/music-flamingo-2601-hf",))
             self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)
         self.assertEqual(list(model.generate.call_args.kwargs), ["input_ids"])  # the inputs and nothing else
         Inputs.to.assert_called_with("cuda:0", dtype="bf16")
-        self.assertEqual(environment["generation_config"], {"max_new_tokens": 2048})
+        self.assertEqual(environment["generation_config"], {"max_new_tokens": 2048, "do_sample": None, "top_k": 5})
+        # The model's own top_k, not the one of transformers.
+        self.assertEqual(environment["settings_used"], {"do_sample": False, "temperature": 1.0, "top_p": 1.0, "top_k": 5,
+                                                        "num_beams": 1, "repetition_penalty": 1.0, "max_new_tokens": 2048})
+        self.assertEqual(environment["gpu_count"], 2)
 
 
 if __name__ == "__main__":
