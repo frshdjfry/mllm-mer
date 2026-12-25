@@ -91,6 +91,7 @@ class OldExperimentTest(unittest.TestCase):
         info = {"model": "nvidia/music-flamingo-hf@abc", "gpu": "NVIDIA A100", "code_version": {"commit": "d" * 40}}
         for row in self.rebuild(self.make("music-flamingo", "gemini", results__run_info=info)):
             self.assertEqual((row["hardware"], row["code_commit"]), ("NVIDIA A100", "d" * 40))
+            self.assertEqual(row["backend"], "music-flamingo")  # the name of that time, not today's
 
 
 if __name__ == "__main__":

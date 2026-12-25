@@ -46,6 +46,12 @@ class ClipLengthTest(unittest.TestCase):
             else:
                 check_lengths(song, model)
 
+    def test_audio_flamingo_next_takes_thirty_minutes(self) -> None:
+        model = load_models()["audio-flamingo-next-hf"]
+        check_lengths(lines(a=30 * 60), model)
+        with self.assertRaises(ValueError):
+            check_lengths(lines(a=30 * 60 + 1), model)
+
     def test_a_clip_used_by_many_requests_is_named_once(self) -> None:
         with self.assertRaisesRegex(ValueError, "^1 of 1 clips") as caught:
             check_lengths(lines(a=5000) * 3, load_model("music-flamingo-2601-hf"))

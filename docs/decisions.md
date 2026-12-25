@@ -35,8 +35,9 @@ own limit, in its settings file, is 131,072 tokens for Audio Flamingo Next and 3
 **Limitations.**
 - Without the penalty, the model may repeat itself until it reaches its length limit. Such an answer is normally
   labelled `cut_off`, and is shown to a person.
-- NVIDIA's paper (https://arxiv.org/abs/2604.10905) does not test how well the model rates emotions. Its
-  main text does not say which settings its tests used; we did not find the appendix it mentions.
+- NVIDIA's paper (https://arxiv.org/abs/2604.10905) does not test how well the model rates emotions. Neither
+  its main text nor its appendix (only in the PDF) says which settings the model answered with in its tests. The results
+  in its Table 1 are averages of three runs.
 
 ## 2026-12-24 — An answer is only repaired in ways that models we run now need
 
