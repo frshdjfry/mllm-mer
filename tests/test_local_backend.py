@@ -1,6 +1,6 @@
 """Offline tests for starting Slurm jobs and reading their state (no Slurm, no GPU).
 
-Whole Music Flamingo runs are in test_run_experiment_flamingo.py.
+Whole runs of the Flamingo models are in test_run_experiment_flamingo.py.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ class LocalBackendTest(unittest.TestCase):
         registry = self.tmp / "jobs.csv"
         for name, job_id in (("first", "slurm:99"), ("second", f"local:{self.tmp}")):
             append_registry_record(registry, BatchJobRecord(name, job_id, "", "JOB_STATE_PENDING", "", str(self.tmp), "false",
-                                                            "d", "m", "p", 1, backend="music-flamingo"))
+                                                            "d", "m", "p", 1, backend="flamingo"))
         with mock.patch.object(LocalGpuClient, "_sacct_state", side_effect=FileNotFoundError("sacct")), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             run_collect_results(registry, self.tmp / "experiments", project=None, location="global")

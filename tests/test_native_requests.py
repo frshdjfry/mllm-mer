@@ -90,6 +90,12 @@ class FormatterTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "audio_position: before"):
                 format_request(line, load_model("music-flamingo-2601-hf"), "/data/example")
 
+    def test_both_flamingo_models_are_given_the_same(self) -> None:
+        for line in request_lines():
+            if not audio_comes_last(line):
+                self.assertEqual(*[format_request(line, load_model(key), "/data/example")
+                                   for key in ("music-flamingo-2601-hf", "audio-flamingo-next-hf")])
+
     def test_music_flamingo_refuses_its_own_audio_mark_in_the_text(self) -> None:
         self.line["parts"][1]["text"] = "Rate this <sound>."
         with self.assertRaisesRegex(ValueError, "<sound>"):

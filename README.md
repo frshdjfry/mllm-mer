@@ -9,7 +9,7 @@ to every model:
 | Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
 | GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
-| Music Flamingo | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf` |
+| Music Flamingo, Audio Flamingo Next | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf`, `audio-flamingo-next-hf` |
 
 Why things are as they are: `docs/decisions.md`. Every field of the request file:
 `docs/request-schema.md`. Every label and column of the results table: `docs/results-table.md`.
@@ -48,7 +48,7 @@ sets `OPENAI_API_KEY`, that one is used instead.
 **Qwen.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
 `QWEN_BASE_URL`. Singapore and Beijing have different keys and addresses.
 
-**Music Flamingo.** See [below](#music-flamingo).
+**The Flamingo models.** See [below](#flamingo-models).
 
 ## 1. Build an experiment
 
@@ -71,7 +71,7 @@ first request. Nothing is built if an audio file is missing or does not match it
 
 **For a text-only experiment,** give `--transcriptions` instead: a CSV with `file_id`,
 `transcription` and optionally `trials` ([example](examples/transcriptions.csv)). Not for
-Music Flamingo.
+the Flamingo models.
 
 **The prompt spec** is a YAML file: one fixed question ([example](examples/simple_prompt.yaml)),
 or a template asked once per value ([example](examples/templated_emotion_prompt.yaml)).
@@ -79,8 +79,8 @@ or a template asked once per value ([example](examples/templated_emotion_prompt.
 - **Ask for JSON, and name the answer's fields, in the prompt text.** `response_schema` is not
   sent to any model. It lists each field with its type (`number`, `integer`, `string` or
   `boolean`; no other type is accepted), to check the answers afterwards. Each field becomes a column of the results table.
-- `audio_position: before` (default) or `after` the prompt text. Music Flamingo always gets
-  the audio first, so it refuses `after`.
+- `audio_position: before` (default) or `after` the prompt text. The Flamingo models always get
+  the audio first, so they refuse `after`.
 - `text_position: before` (default) or `after`: the same for transcriptions.
 
 ## 2. Run it on a model
@@ -97,10 +97,10 @@ This checks and shows, and sends nothing. Add `--send` to send it. `--audio-fold
 | Gemini | `gs://bucket/folder`, a copy of the folder the experiment was built from | The original folder, on the same computer: the bucket's files are checked against it. Without audio: `--batch-folder gs://...` |
 | GPT | a local folder; wav, mp3, m4a or ogg, each file up to 100 MB | |
 | Qwen | a local folder; each file under 10 MB once encoded | |
-| Music Flamingo | a local folder on the computer with the GPU | `--machine-config` |
+| Flamingo models | a local folder on the computer with the GPU | `--machine-config` |
 
 **A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
-for Music Flamingo and GPT, 3 hours for Qwen, 8.4 hours for Gemini.
+for Music Flamingo and GPT, 30 minutes for Audio Flamingo Next, 3 hours for Qwen, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
 defaults, listed with their sources in `config/models.yaml`. The exceptions do not change how a model
@@ -138,18 +138,19 @@ send the failed requests again; [`retry-run`](#5-send-failed-requests-once-more)
 Qwen only repeats back the model name we asked for, so it does not prove which version
 answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
 
-### Music Flamingo
+### Flamingo models
 
-Needs a GPU and the pinned environment in `requirements-music-flamingo.txt` on that computer. Three
-clips of 22 to 68 seconds took 17.3 GB of GPU memory at most; longer songs have not been tried. The
-model is for non-commercial research only (NVIDIA OneWay Noncommercial License).
+Music Flamingo and Audio Flamingo Next need a GPU, and the pinned environment in
+`requirements-music-flamingo.txt` on that computer. Both run with the same software. For three
+clips of 22 to 68 seconds, each model took 17.3 GB of GPU memory at most; longer songs have not been tried. The
+models are for non-commercial research only (NVIDIA OneWay Noncommercial License).
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
 submits a Slurm job, `launcher: local` runs straight away. Run `collect-results` on the
 cluster, where `sacct` can see the job.
 
-The model's chat template adds a system prompt of its own (quoted in `config/models.yaml`).
+Each model's chat template adds a system prompt of its own (quoted in `config/models.yaml`).
 
 ## 3. Collect the answers
 
@@ -203,9 +204,9 @@ them once more, with the same audio, prompt and settings. For Gemini, GPT and Sl
 - **If a Gemini or GPT retry loses the connection or is killed while it is being sent,** the vendor may still have
   it. The next `retry-run` then says which job to look for. If it is not there, add
   `--not-received <run>`. If it is, no command collects its answers yet.
-- **A Music Flamingo retry that stopped part-way** keeps its answers. Use `retry-run` on the first
+- **A retry on a Flamingo model that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
-- **Music Flamingo** does not answer at random by default, so it will probably answer the same.
+- **The Flamingo models** do not answer at random by default, so they will probably answer the same.
 
 ## What is saved
 
@@ -221,7 +222,7 @@ outputs/experiments/<experiment>/
     ├── upload_ids.json      GPT only: the ID that OpenAI gave each song
     ├── raw_output.jsonl     the answers as returned
     ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
-    └── machine_info.json    Music Flamingo only: GPU, software and the settings used
+    └── machine_info.json    Flamingo models only: GPU, software and the settings used
 outputs/registry/experiments_registry.csv    every job sent
 ```
 

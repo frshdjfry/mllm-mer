@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO))
 from model_config import ModelConfig, check_entry, load_model, load_models  # noqa: E402
 
 VALID = {
-    "backend": "music-flamingo", "model_name": "example/model", "revision": "abc123", "tested": False,
+    "backend": "flamingo", "model_name": "example/model", "revision": "abc123", "tested": False,
     "settings_sent": {}, "thoughts_returned": "unknown",
     "documented_defaults": {"temperature": 1.0, "top_p": 1.0, "top_k": 1, "thinking": "unknown",
                             "max_output_tokens": 10, "system_prompt": "unknown"},
@@ -28,6 +28,7 @@ class ModelsFileTest(unittest.TestCase):
         self.assertEqual(set(load_models()), {
             "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite", "gpt-6.3-astra",
             "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
+            "audio-flamingo-next-hf",
         })
 
     def test_entries_can_be_saved_in_run_info(self) -> None:

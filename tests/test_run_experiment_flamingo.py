@@ -1,4 +1,4 @@
-"""Tests of running an experiment on Music Flamingo (run_experiment.py, music_flamingo.py, local_backend.py).
+"""Tests of running an experiment on a Flamingo model (run_experiment.py, music_flamingo.py, local_backend.py).
 
 No GPU, no Slurm and no model: each is replaced by a fake.
 """
@@ -146,6 +146,25 @@ class FlamingoRunTest(unittest.TestCase):
         for field in ("host", "code_version", "started_at", "finished_at"):
             self.assertIn(field, machine)
         self.assertTrue((self.run_folder / "environment.txt").is_file())
+
+    def test_a_run_saved_with_the_old_backend_name_still_works(self) -> None:
+        """Until 2026-12-24 the backend was called music-flamingo, and saved records are not changed."""
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        self.run_model(lambda conversation: {"text": "[]", "input_tokens": 9, "output_tokens": 1, "finish_reason": "STOP"})
+        for path, new, old in ((self.registry, ",flamingo", ",music-flamingo"),
+                               (self.run_folder / "run_info.json", '"backend": "flamingo"', '"backend": "music-flamingo"')):
+            self.assertEqual(path.read_text().count(new), 1)
+            path.write_text(path.read_text().replace(new, old))
+        with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value="JOB_STATE_SUCCEEDED"), \
+                mock.patch.object(local_backend.LocalGpuClient, "_sacct", return_value="3600|gres/gpu=1\n"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [EXPERIMENT])
+        self.assertEqual((self.info()["results"], self.info()["gpu_time"]["gpu_hours"]), ({"ok": 0, "empty": 2}, 1.0))
+        self.assertEqual(self.info()["model"]["backend"], "music-flamingo")
+        run = prepare_retry(EXPERIMENT, self.run_folder.name, self.root)
+        self.assertEqual((run.model.backend, len(run.native_requests)), ("flamingo", 2))
+        stopped = {"retry_of": self.run_folder.name, "model": {"backend": "music-flamingo"}, "status": "JOB_STATE_FAILED"}
+        self.assertTrue(results_table.is_stopped_retry(self.tmp, stopped))
 
     def test_slurm_refusing_the_job_is_explained(self) -> None:
         refused = subprocess.CalledProcessError(1, "sbatch", stderr="sbatch: error: Invalid account\n")
@@ -341,8 +360,8 @@ class FlamingoRunTest(unittest.TestCase):
         config = ("--machine-config", str(self.slurm_config))
         self.assertIn("Nothing was sent.", run_cli("--model", MODEL, *config))
         self.assertFalse((self.experiment / "runs").exists())
-        for arguments, message in ((("--model", MODEL), "--machine-config is required for Music Flamingo"),
-                                   (("--model", "qwen3.8-omni-flash", *config), "--machine-config is only for Music Flamingo")):
+        for arguments, message in ((("--model", MODEL), "--machine-config is required for the Flamingo models"),
+                                   (("--model", "qwen3.8-omni-flash", *config), "--machine-config is only for the Flamingo models")):
             with self.subTest(message), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as errors:
                 run_cli(*arguments)
             self.assertIn(message, errors.getvalue())
@@ -375,16 +394,17 @@ class FlamingoRunTest(unittest.TestCase):
         torch = types.SimpleNamespace(__version__="t", version=types.SimpleNamespace(cuda=""),
                                       cuda=types.SimpleNamespace(
                                           is_available=lambda: False, device_count=lambda: 2, max_memory_reserved=lambda gpu: 10e9 + gpu * 1e9))
-        entry = load_model(MODEL)
-        with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
-            answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
-            for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
-                model.generate.return_value = Tokens([1, 2, 7, 8, end])
-                self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason,
-                                              "peak_gpu_memory_gb": 21.0})
-        for loader in loaders.values():
-            self.assertEqual(loader.from_pretrained.call_args.args, ("nvidia/music-flamingo-2601-hf",))
-            self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)
+        for key in ("music-flamingo-2601-hf", "audio-flamingo-next-hf"):
+            entry = load_model(key)
+            with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
+                answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
+                for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
+                    model.generate.return_value = Tokens([1, 2, 7, 8, end])
+                    self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason,
+                                                  "peak_gpu_memory_gb": 21.0})
+            for loader in loaders.values():
+                self.assertEqual(loader.from_pretrained.call_args.args, (f"nvidia/{key}",))
+                self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)
         self.assertEqual(list(model.generate.call_args.kwargs), ["input_ids"])  # the inputs and nothing else
         Inputs.to.assert_called_with("cuda:0", dtype="bf16")
         self.assertEqual(environment["generation_config"], {"max_new_tokens": 2048, "do_sample": None, "top_k": 5})

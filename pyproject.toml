@@ -1,7 +1,7 @@
 [project]
 name = "gemini-batch-audio-cli"
 version = "0.1.0"
-description = "Listening experiments with audio language models (Gemini, GPT, Qwen Omni, Music Flamingo)."
+description = "Listening experiments with audio language models (Gemini, GPT, Qwen Omni, Flamingo)."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
 [project.optional-dependencies]
 gpt = ["openai>=3.74.1"]
 qwen = ["openai>=3.74.1"]
-# Only needed where the music-flamingo runner itself runs (the GPU machine).
+# Only needed where the Flamingo models themselves run (the GPU machine).
 # For the exact tested versions use requirements-music-flamingo.txt.
 music-flamingo = [
   "torch==2.11.0",

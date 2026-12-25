@@ -4,7 +4,7 @@
         run_info.json          the model's settings, where the audio was, checks, job, dates
         native_requests.jsonl  exactly what was sent
         raw_output.jsonl       the model's answers
-        machine_info.json      Music Flamingo only: the GPU and software that answered
+        machine_info.json      Flamingo only: the GPU and software that answered
 
 Two steps. prepare_run checks everything and changes nothing. send_run makes the run
 folder and sends the requests. The command only sends when it is given --send.
@@ -16,7 +16,7 @@ straight away, one request at a time. If a Qwen run stops, resume-run continues 
 The requests of a finished run that are not ok can be sent once more, unchanged, with
 retry-run (prepare_retry, then send_run). The retry is a run folder of its own.
 
-Music Flamingo runs on a GPU of ours: as a Slurm job, whose answers collect-results
+The Flamingo models run on a GPU of ours: as a Slurm job, whose answers collect-results
 registers later, or straight away on this computer. A machine config says which.
 """
 
@@ -50,7 +50,7 @@ from experiment_files import (
 )
 from formatters import format_request
 from local_backend import LocalGpuClient
-from model_config import ModelConfig, load_model
+from model_config import ModelConfig, current_backend, load_model
 from openai_batch import OpenAIBatchClient, check_size
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
@@ -104,8 +104,8 @@ def prepare_run(
     """
     model = load_model(model_key)
     folder, experiment, lines = load_experiment(experiment_id, experiments_root)
-    if model.backend == "music-flamingo" and experiment["source_type"] != "audio":
-        raise ValueError("Music Flamingo has no text-only experiments yet: not decided (docs/decisions.md, 2026-12-18).")
+    if model.backend == "flamingo" and experiment["source_type"] != "audio":
+        raise ValueError("The Flamingo models have no text-only experiments yet: not decided (docs/decisions.md, 2026-12-18).")
 
     if experiment["source_type"] == "audio" and not audio_folder:
         raise ValueError("--audio-folder is required: where this model reads the audio (for Gemini, gs://...).")
@@ -242,7 +242,7 @@ def describe_run(run: PreparedRun) -> str:
         lines.insert(-1, f"Longest:    {longest:g} s; this model accepts up to {run.model.limits['max_audio_seconds']:g} s")
     if not run.model.tested:
         lines.append("Note:       this model has not been tested yet (config/models.yaml); try 2-3 songs first")
-    if run.retry_of and run.model.backend == "music-flamingo":
+    if run.retry_of and run.model.backend == "flamingo":
         lines.append("Note:       this model does not answer at random by default, so it will probably answer the same again")
     if run.earlier_runs and not run.retry_of:
         lines.append(f"Note:       already sent to this model: {', '.join(run.earlier_runs)}. Sending again costs again")
@@ -258,7 +258,7 @@ def send_run(
     """Make the run folder and send the requests. Returns the run folder.
 
     client is the VertexBatchClient for Gemini, the OpenAIBatchClient for GPT, the function that calls Qwen (qwen_api.CallFn),
-    or the LocalGpuClient for Music Flamingo.
+    or the LocalGpuClient for a Flamingo model.
     Every run is added to the registry, the list of jobs.
     """
     check_registry(registry_path)
@@ -266,7 +266,7 @@ def send_run(
         folder, lock = make_run_folder(run, now or datetime.now(timezone.utc), project, location, locks)
         if run.model.backend == "qwen":
             ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, run.experiment)
-        elif run.model.backend == "music-flamingo":
+        elif run.model.backend == "flamingo":
             client.run_lock = lock
             start_on_gpu(folder, run.model, client, registry_path, run.experiment)
         else:
@@ -428,7 +428,7 @@ class RunStopped(Exception):
     """A run stopped part-way. The message says what is saved and what to do next."""
 
 
-# --- Music Flamingo: on a GPU of ours ----------------------------------------------
+# --- the Flamingo models: on a GPU of ours -----------------------------------------
 
 
 def start_on_gpu(
@@ -451,7 +451,7 @@ def start_on_gpu(
                 update_table(folder)  # with the answers so far
             raise RunStopped(
                 f"The run was interrupted (Ctrl-C). {count_answers(folder / PARTIAL_OUTPUT)} of {info['requests']} answers are in "
-                f"{folder / PARTIAL_OUTPUT}.\nA Music Flamingo run cannot be continued; {next_step(info)}"
+                f"{folder / PARTIAL_OUTPUT}.\nA run on a Flamingo model cannot be continued; {next_step(info)}"
             ) from error
         info.update(status=NOT_SENT, error=f"{type(error).__name__}: {error}")
         save_json(info, folder / RUN_INFO)
@@ -478,7 +478,7 @@ def start_on_gpu(
 
 
 def next_step(info: dict[str, Any]) -> str:
-    """After a Music Flamingo run that stopped."""
+    """After a run on a Flamingo model that stopped."""
     if info.get("retry_of"):
         return f"use retry-run on {info['retry_of']} again for the requests without an answer."
     return "start again with run-experiment."
@@ -623,7 +623,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     model = ModelConfig(**info["model"])
     if model.backend != "qwen":
-        raise ValueError("Only Qwen runs can be resumed. For Gemini and GPT, use collect-results; for Music Flamingo, start a new run.")
+        raise ValueError("Only Qwen runs can be resumed. For Gemini and GPT, use collect-results; for a Flamingo model, start a new run.")
     if (folder / RAW_OUTPUT).exists():
         raise ValueError(f"{folder} is finished; there is nothing left to send.")
     if info["status"] == NOT_SENT:
@@ -644,6 +644,7 @@ def load_run(experiment_id: str, run_id: str, experiments_root: str | Path) -> t
     if not run_id or not (folder / RUN_INFO).is_file():
         raise ValueError(f"No run at {folder}")
     info = read_json(folder / RUN_INFO)
+    info["model"]["backend"] = current_backend(info["model"]["backend"])
     return folder, info, experiment, requests_sent(folder, info, lines)
 
 
@@ -810,7 +811,7 @@ def find_run_folder(experiment_folder: Path, job_id: str) -> Path | None:
 def save_run_output(folder: Path, output_text: str, status: str) -> str:
     """Save the raw answers in the run folder, and make the results table. Returns a short summary."""
     raw_output = folder / RAW_OUTPUT
-    # Qwen's and Music Flamingo's answers are already there, and may be the only copy: leave those alone.
+    # Qwen's and the Flamingo models' answers are already there, and may be the only copy: leave those alone.
     if not raw_output.is_file() or raw_output.read_text(encoding="utf-8") != output_text:
         write_whole(raw_output, output_text)
     # Only "\n" ends a line: splitlines() would also split at rare characters inside an answer.

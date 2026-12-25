@@ -145,7 +145,7 @@ outputs/
 │           │   ├── run_info.json                   model, settings sent, audio location,
 │           │   │                                   checksum check, dates, model served, and
 │           │   │                                   what became of the requests
-│           │   ├── machine_info.json               Music Flamingo only: GPU and software used
+│           │   ├── machine_info.json               Flamingo models only: GPU and software used
 │           │   ├── native_requests.jsonl
 │           │   ├── raw_output.jsonl
 │           │   └── rejected_requests.jsonl         Qwen only, if any: requests that got an error

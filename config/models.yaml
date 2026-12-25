@@ -4,7 +4,7 @@
 # is what you will give to --model. Prompts and audio are not described here.
 #
 # Fields
-#   backend              which API or runner calls it: vertex, openai, qwen or music-flamingo
+#   backend              which API or runner calls it: vertex, openai, qwen or flamingo
 #   model_name           the exact name sent to the vendor; a dated snapshot where one exists
 #   revision             open-weight models only: the pinned Hugging Face commit
 #   tested               true once this project has had real answers from it through its API or runner
@@ -209,7 +209,7 @@ models:
     checked: 2026-12-18
 
   music-flamingo-2601-hf:
-    backend: music-flamingo
+    backend: flamingo
     model_name: nvidia/music-flamingo-2601-hf
     revision: 6b5be086d52f65a1e204cb0faf70bf54e2741ecd
     tested: true
@@ -238,3 +238,41 @@ models:
       - https://huggingface.co/nvidia/music-flamingo-2601-hf/blob/6b5be086d52f65a1e204cb0faf70bf54e2741ecd/generation_config.json
       - https://huggingface.co/nvidia/music-flamingo-2601-hf/blob/6b5be086d52f65a1e204cb0faf70bf54e2741ecd/chat_template.jinja
     checked: 2026-12-18
+
+  audio-flamingo-next-hf:
+    backend: flamingo               # NVIDIA publishes it for the same transformers class as Music Flamingo
+    model_name: nvidia/audio-flamingo-next-hf
+    revision: 5634886e2615c2f587dcf8b93c6edfe9907930ca
+    tested: true
+    settings_sent: {}
+    thoughts_returned: unknown      # the model card points to a separate model, audio-flamingo-next-think-hf, for reasoning
+    documented_defaults:
+      temperature: none             # its settings file asks for no random sampling, so none of these three apply
+      top_p: none
+      top_k: none
+      repetition_penalty: 1.0       # no penalty: its settings file sets none, and transformers then fills in 1.0.
+                                    # NVIDIA's example and demo use 1.2; we do not follow them (docs/decisions.md)
+      thinking: unknown
+      max_output_tokens: 2048       # max_new_tokens in its settings file (example: 1024; demo: 4096)
+      # Added by the model's chat template whenever we send no system prompt of our own:
+      system_prompt: >-
+        You are Audio Flamingo-Next, a multimodal assistant for language and audio. On each turn you
+        receive an optional audio clip which may contain speech, music, or ambient sounds and optional
+        text, you will receive at least one or both; use your world knowledge and reasoning to help the
+        user with any task. Interpret the entirety of the content of any input audio—regardless of
+        whether the user calls it audio, speech, music, or sound.
+    limits:
+      max_audio_seconds: 1800       # 30 minutes; anything longer is cut off with only a warning in the log. The
+                                    # transformers page says 20, but it describes Music Flamingo
+      audio_first_only: true        # its chat template always puts the audio before the text
+    price: none                     # our own GPU: see gpu_time in run_info.json, and machine_info.json
+    sources:
+      - https://huggingface.co/nvidia/audio-flamingo-next-hf/blob/5634886e2615c2f587dcf8b93c6edfe9907930ca/README.md
+      - https://huggingface.co/nvidia/audio-flamingo-next-hf/blob/5634886e2615c2f587dcf8b93c6edfe9907930ca/config.json
+      - https://huggingface.co/nvidia/audio-flamingo-next-hf/blob/5634886e2615c2f587dcf8b93c6edfe9907930ca/generation_config.json
+      - https://huggingface.co/nvidia/audio-flamingo-next-hf/blob/5634886e2615c2f587dcf8b93c6edfe9907930ca/processor_config.json
+      - https://huggingface.co/nvidia/audio-flamingo-next-hf/blob/5634886e2615c2f587dcf8b93c6edfe9907930ca/chat_template.jinja
+      - https://arxiv.org/abs/2604.10905
+      - https://github.com/huggingface/transformers/pull/44830   # why it uses Music Flamingo's class
+      - https://huggingface.co/spaces/nvidia/audio-flamingo-next/blob/608b7f76fd67963ec144e636137d6bf4a18421ed/app.py   # NVIDIA's demo
+    checked: 2026-12-24

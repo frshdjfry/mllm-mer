@@ -4,6 +4,41 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-24 — Audio Flamingo Next is added, and runs like Music Flamingo
+
+**Status:** in the code, and run on three real clips on 2026-12-25.
+
+**Decision.**
+- **`nvidia/audio-flamingo-next-hf` is added**, the version that NVIDIA recommends for questions and following
+  instructions. Its sister models, for written-out reasoning (`-think-hf`) and long descriptions (`-captioner-hf`),
+  are not.
+- **It uses the same code and pinned software as Music Flamingo.** NVIDIA first published it under a class of its
+  own. In May 2026 it published it again under Music Flamingo's, with exactly the same weights
+  (https://github.com/huggingface/transformers/pull/44830).
+- **We send no settings** (2026-11-24). NVIDIA's own example and demo set a repetition penalty of 1.2, which makes a
+  model less likely to write again what it has already written. The settings file published with the model has none, so
+  we send none.
+- **The backend `music-flamingo` is now called `flamingo`**, because two models use it. Records of earlier runs keep
+  the old name, and the code reads both.
+
+**Why no repetition penalty.** The other models get no settings from us either. Also, nine ratings in JSON have to
+repeat quotes, commas and digits, so a penalty could change the ratings themselves.
+
+**The first run (2026-12-25).** The same three clips and prompt as Music Flamingo, on one A100 (80 GB), for 5 min 49 s, or
+0.097 GPU hours. Loading took about 4.5 minutes and the three answers 53 seconds. It reserved 17.3 GB of GPU memory at
+most. All three answers are `ok`, with the `single_quotes` repair, and none repeated itself. The parser was not changed.
+
+**A warning in the log is harmless.** `transformers` says that the text is longer than "the model's predefined maximum
+length (1200)", for both Flamingo models. 1200 is a constant for how they track time in the audio; the language model's
+own limit, in its settings file, is 131,072 tokens for Audio Flamingo Next and 32,768 for Music Flamingo.
+
+**Limitations.**
+- Without the penalty, the model may repeat itself until it reaches its length limit. Such an answer is normally
+  labelled `cut_off`, and is shown to a person.
+- NVIDIA's paper (https://arxiv.org/abs/2604.10905) does not test how well the model rates emotions. Neither
+  its main text nor its appendix (only in the PDF) says which settings the model answered with in its tests. The results
+  in its Table 1 are averages of three runs.
+
 ## 2026-12-24 — An answer is only repaired in ways that models we run now need
 
 **Status:** in the code. **Deviation:** decided after seeing the first three answers of Music Flamingo 2601. It

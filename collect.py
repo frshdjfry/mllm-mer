@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from model_config import current_backend
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
 from results_table import build_results_table, update_table
@@ -84,7 +85,7 @@ def collect_job(record: BatchJobRecord, client: Any, registry_path: Path, local_
     if not run_folder and not (experiment_folder / "request_metadata.csv").is_file():
         raise ValueError(f"the folder of job {record.job_id} is not in {local_artifacts_root}; was it renamed or moved?")
 
-    if run_folder and record.backend == "music-flamingo":  # also for a failed job, which used the GPU too
+    if run_folder and current_backend(record.backend) == "flamingo":  # also for a failed job, which used the GPU too
         save_run_status(run_folder, status, gpu_time=client.gpu_time(record.job_id))
 
     rejected = client.why_rejected(record.job_id) if record.backend == "openai" else ""

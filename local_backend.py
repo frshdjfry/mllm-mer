@@ -1,4 +1,4 @@
-"""Starts Music Flamingo runs, as a Slurm job or on this computer's own GPU.
+"""Starts runs of the Flamingo models, as a Slurm job or on this computer's own GPU.
 
 Offers the same methods as VertexBatchClient, so collect.py treats every backend
 alike. The runner is music_flamingo.py. How to start a job on one computer (account,
@@ -111,14 +111,14 @@ class LocalGpuClient:
                 # Slurm says done; trust it only if the runner wrote its output.
                 return self._status_from_files(Path(output_uri_prefix))
             return state
-        raise ValueError(f"Not a music-flamingo job id: {job_id}")
+        raise ValueError(f"Not a flamingo job id: {job_id}")
 
     def get_batch_job(self, job_id: str) -> str:
         return job_id
 
     def download_job_output_text(self, batch_job: Any, output_uri_prefix: str | None = None) -> str:
         if not output_uri_prefix:
-            raise ValueError("output_uri_prefix is required for music-flamingo jobs.")
+            raise ValueError("output_uri_prefix is required for flamingo jobs.")
         return (Path(output_uri_prefix) / OUTPUT_FILENAME).read_text(encoding="utf-8")
 
     def job_is_finished(self, status: str) -> bool:

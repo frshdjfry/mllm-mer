@@ -20,7 +20,7 @@ ALLOWED_SETTINGS = {
     "vertex": {"include_thoughts"},
     "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
     "qwen": set(),
-    "music-flamingo": set(),
+    "flamingo": set(),
 }
 # Every entry must say something about each of these, even if only "unknown".
 REQUIRED_DEFAULTS = {"temperature", "top_p", "top_k", "thinking", "max_output_tokens", "system_prompt"}
@@ -28,6 +28,8 @@ REQUIRED_FIELDS = {
     "backend", "model_name", "tested", "settings_sent", "thoughts_returned",
     "documented_defaults", "limits", "price", "sources", "checked",
 }
+# Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24).
+RENAMED_BACKENDS = {"music-flamingo": "flamingo"}
 PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}
 OPTIONAL_FIELDS = {"revision"}
 
@@ -70,6 +72,11 @@ def load_models(path: Path = MODELS_PATH) -> dict[str, ModelConfig]:
     return {key: check_entry(key, entry) for key, entry in entries.items()}
 
 
+def current_backend(name: str) -> str:
+    """The name we use now for a backend that a saved record names."""
+    return RENAMED_BACKENDS.get(name, name)
+
+
 def check_entry(key: str, entry: Any) -> ModelConfig:
     def require(ok: bool, message: str) -> None:
         if not ok:
@@ -87,7 +94,7 @@ def check_entry(key: str, entry: Any) -> ModelConfig:
     require(backend in ALLOWED_SETTINGS, f"backend must be one of {sorted(ALLOWED_SETTINGS)}")
     refused = set(entry["settings_sent"]) - ALLOWED_SETTINGS[backend]
     require(not refused, f"settings_sent may not contain {sorted(refused)}: these stay at the vendor's default")
-    require(backend != "music-flamingo" or bool(entry.get("revision")), "open-weight models need a pinned revision")
+    require(backend != "flamingo" or bool(entry.get("revision")), "open-weight models need a pinned revision")
 
     require(isinstance(entry["model_name"], str) and bool(entry["model_name"]), "model_name must be text")
     require(isinstance(entry["tested"], bool), "tested must be true or false")
