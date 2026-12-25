@@ -4,6 +4,32 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-24 — Audio Flamingo Next is added, and runs like Music Flamingo
+
+**Status:** in the code. Not yet run on a real song.
+
+**Decision.**
+- **`nvidia/audio-flamingo-next-hf` is added**, the version that NVIDIA recommends for questions and following
+  instructions. Its sister models, for written-out reasoning (`-think-hf`) and long descriptions (`-captioner-hf`),
+  are not.
+- **It uses the same code and pinned software as Music Flamingo.** NVIDIA first published it under a class of its
+  own. In May 2026 it published it again under Music Flamingo's, with exactly the same weights
+  (https://github.com/huggingface/transformers/pull/44830).
+- **We send no settings** (2026-11-24). NVIDIA's own example and demo set a repetition penalty of 1.2, which makes a
+  model less likely to write again what it has already written. The settings file published with the model has none, so
+  we send none.
+- **The backend `music-flamingo` is now called `flamingo`**, because two models use it. Records of earlier runs keep
+  the old name, and the code reads both.
+
+**Why no repetition penalty.** The other models get no settings from us either. Also, nine ratings in JSON have to
+repeat quotes, commas and digits, so a penalty could change the ratings themselves.
+
+**Limitations.**
+- Without the penalty, the model may repeat itself until it reaches its length limit. Such an answer is normally
+  labelled `cut_off`, and is shown to a person.
+- NVIDIA's paper (https://arxiv.org/abs/2604.10905) does not test how well the model rates emotions. Its
+  main text does not say which settings its tests used; we did not find the appendix it mentions.
+
 ## 2026-12-24 — An answer is only repaired in ways that models we run now need
 
 **Status:** in the code. **Deviation:** decided after seeing the first three answers of Music Flamingo 2601. It

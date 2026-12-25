@@ -1,4 +1,4 @@
-# Machine config for `run-experiment --model music-flamingo-2601-hf --machine-config ...`:
+# Machine config for the Flamingo models, for `run-experiment --machine-config ...`:
 # how to start a job on one computer. The model and its settings come from models.yaml.
 # Copy this file, replace <CRSID> and <SLURM_ACCOUNT>, and keep the copy out of git
 # (config/*.yaml is ignored). Nothing here is secret; do not add passwords or tokens.

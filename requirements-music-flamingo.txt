@@ -1,4 +1,4 @@
-# Pinned environment for the music-flamingo runner (GPU machine only).
+# Pinned environment for the Flamingo models (GPU machine only).
 # From a working setup on Cambridge HPC ampere A100s (2026), Python 3.10.
 # transformers is a development commit from before 5.7.0. Released versions have had
 # Music Flamingo's class since 5.5.0; change the pin only together with a test run.

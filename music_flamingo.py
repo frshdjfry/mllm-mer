@@ -1,4 +1,6 @@
-"""Runs NVIDIA Music Flamingo on this computer's GPU, with Hugging Face transformers.
+"""Runs NVIDIA's Flamingo models on this computer's GPU, with Hugging Face transformers.
+
+Music Flamingo and Audio Flamingo Next: NVIDIA publishes both for the same transformers class.
 
     python -m music_flamingo run-folder --run outputs/experiments/<experiment>/runs/<run>
 
@@ -157,7 +159,7 @@ def settings_used(settings: Any) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Music Flamingo on this computer's GPU.")
+    parser = argparse.ArgumentParser(description="Run a Flamingo model on this computer's GPU.")
     sub = parser.add_subparsers(dest="command", required=True)
     folder_parser = sub.add_parser("run-folder", help="Answer the requests in a run folder made by run-experiment.")
     folder_parser.add_argument("--run", required=True, type=Path)

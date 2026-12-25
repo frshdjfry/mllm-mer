@@ -121,7 +121,7 @@ A request that is not `ok` may be sent once more, unchanged, after the whole run
 with the run it belongs to. It has no rows of its own: once it has ended, it fills in the rows of
 the first run. A first answer that is `ok` is never replaced.
 
-A Music Flamingo retry that stopped part-way cannot be continued. The answers it gave are used, and
+A retry on a Flamingo model that stopped part-way cannot be continued. The answers it gave are used, and
 `retry-run` sends only the others again. So one run can have two retries, but never two for one request.
 
 GPT requests that OpenAI's own checks blocked are never sent again, because OpenAI does not allow it.

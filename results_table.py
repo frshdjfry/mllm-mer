@@ -30,13 +30,14 @@ from experiment_files import (
     DEFAULT_ARTIFACTS_ROOT, PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, only_one_writer, read_json,
     requests_sent, save_json,
 )
+from model_config import current_backend
 from qwen_api import REJECTED_FILENAME, in_use
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
 ENDED = {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
-SENDING = "sending"  # until we know that it was sent. Music Flamingo on this computer: until it has ended
+SENDING = "sending"  # until we know that it was sent. A Flamingo model on this computer: until it has ended
 TOKEN_COUNTS = ("input_tokens", "output_tokens", "reasoning_tokens")
-INTERRUPTED = "interrupted"  # Ctrl-C while Music Flamingo was answering on this computer
+INTERRUPTED = "interrupted"  # Ctrl-C while a Flamingo model was answering on this computer
 
 
 @dataclass(frozen=True)
@@ -158,17 +159,17 @@ def why_unfinished(folder: Path, info: dict[str, Any]) -> str:
         return ""
     if info["status"] not in ENDED:
         return f"it has not ended or was not collected ({info['status']})"
-    if (folder / PARTIAL_OUTPUT).exists():  # e.g. Music Flamingo ran out of time
+    if (folder / PARTIAL_OUTPUT).exists():  # e.g. a Flamingo job ran out of time
         return f"it stopped part-way ({info['status']}); its answers so far are in {PARTIAL_OUTPUT}"
     return ""
 
 
 def is_stopped_retry(folder: Path, info: dict[str, Any]) -> bool:
-    """A Music Flamingo retry that ended before its last request. It cannot be continued.
+    """A retry on a Flamingo model that ended before its last request. It cannot be continued.
 
     So its answers so far are used, and prepare_retry sends the other requests again.
     """
-    if not info.get("retry_of") or info["model"].get("backend") != "music-flamingo":
+    if not info.get("retry_of") or current_backend(info["model"].get("backend")) != "flamingo":
         return False
     if info["status"] == SENDING:  # the window was closed or the computer restarted, unless it is still answering
         return (info.get("machine_config") or {}).get("launcher") == "local" and not in_use(folder)

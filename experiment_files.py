@@ -26,7 +26,7 @@ RESULTS = "results.csv"
 RUN_INFO = "run_info.json"
 NATIVE_REQUESTS = "native_requests.jsonl"
 RAW_OUTPUT = "raw_output.jsonl"
-# The answers so far of Qwen or Music Flamingo. Renamed to raw_output.jsonl when the run is complete.
+# The answers so far of Qwen or a Flamingo model. Renamed to raw_output.jsonl when the run is complete.
 PARTIAL_OUTPUT = "raw_output.jsonl.partial"
 
 

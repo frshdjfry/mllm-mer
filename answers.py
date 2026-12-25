@@ -20,7 +20,7 @@ from typing import Any
 
 # Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
 # 2.17.0. Qwen: finish_reason in the openai package 3.74.1. GPT: IncompleteDetails in the same package,
-# or "completed". Music Flamingo: music_flamingo.py.
+# or "completed". Flamingo models: music_flamingo.py.
 REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
 LENGTH_REASONS = {"MAX_TOKENS", "length", "max_output_tokens"}
 USUAL_REASONS = {"STOP", "stop", "completed"}
@@ -80,7 +80,7 @@ def model_served(response: dict[str, Any]) -> str:
 
 
 def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
-    """Gemini's layout, in which we also save Qwen's and Music Flamingo's answers.
+    """Gemini's layout, in which we also save the answers of Qwen and the Flamingo models.
 
     Returns why there is no answer to read (label and note), or None, and the columns about the answer.
     """
@@ -249,7 +249,7 @@ def count_tokens(usage: dict[str, Any]) -> dict[str, int | None]:
         reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage["completion_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
-    if "input_tokens" in usage:  # GPT: the same. Music Flamingo: no reasoning reported
+    if "input_tokens" in usage:  # GPT: the same. Flamingo models: no reasoning reported
         reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
