@@ -6,7 +6,7 @@ and give the reason.
 
 ## 2026-12-24 — Audio Flamingo Next is added, and runs like Music Flamingo
 
-**Status:** in the code. Not yet run on a real song.
+**Status:** in the code, and run on three real clips on 2026-12-25.
 
 **Decision.**
 - **`nvidia/audio-flamingo-next-hf` is added**, the version that NVIDIA recommends for questions and following
@@ -23,6 +23,14 @@ and give the reason.
 
 **Why no repetition penalty.** The other models get no settings from us either. Also, nine ratings in JSON have to
 repeat quotes, commas and digits, so a penalty could change the ratings themselves.
+
+**The first run (2026-12-25).** The same three clips and prompt as Music Flamingo, on one A100 (80 GB), for 5 min 49 s, or
+0.097 GPU hours. Loading took about 4.5 minutes and the three answers 53 seconds. It reserved 17.3 GB of GPU memory at
+most. All three answers are `ok`, with the `single_quotes` repair, and none repeated itself. The parser was not changed.
+
+**A warning in the log is harmless.** `transformers` says that the text is longer than "the model's predefined maximum
+length (1200)", for both Flamingo models. 1200 is a constant for how they track time in the audio; the language model's
+own limit, in its settings file, is 131,072 tokens for Audio Flamingo Next and 32,768 for Music Flamingo.
 
 **Limitations.**
 - Without the penalty, the model may repeat itself until it reaches its length limit. Such an answer is normally

@@ -22,6 +22,9 @@ REAL_GPT = [json.loads(line) for line in (REPO / "tests/fixtures/answers_2026-12
 # Three real Music Flamingo 2601 answers of 2026-12-24. Only the songs' IDs are changed.
 REAL_FLAMINGO = [json.loads(line) for line in
                  (REPO / "tests/fixtures/answers_2026-12-24_music_flamingo.jsonl").read_text().splitlines()]
+# The same for Audio Flamingo Next, on 2026-12-25.
+REAL_AUDIO_FLAMINGO = [json.loads(line) for line in
+                       (REPO / "tests/fixtures/answers_2026-12-25_audio_flamingo_next.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -74,6 +77,13 @@ class RealAnswersTest(unittest.TestCase):
             [20, 10, 10, 20, 10, 50, 30, 0, 10], [70, 60, 30, 40, 20, 10, 50, 10, 30], [70, 60, 40, 60, 50, 50, 40, 30, 20]])
         self.assertTrue(answers[0].raw_answer.startswith("{'wonder': 20"))  # kept as the model wrote it
         self.assertEqual((answers[0].input_tokens, answers[0].output_tokens, answers[0].reasoning_tokens), (1412, 76, None))
+
+    def test_audio_flamingo_next_writes_single_quotes_too(self) -> None:
+        answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_AUDIO_FLAMINGO]
+        self.assertEqual([(a.result, a.repairs, a.note, a.finish_reason) for a in answers], [("ok", "single_quotes", "", "STOP")] * 3)
+        self.assertEqual([list(a.values.values()) for a in answers], [
+            [70, 50, 30, 40, 20, 80, 60, 10, 10], [80, 70, 50, 60, 40, 30, 20, 10, 10], [70, 60, 40, 50, 30, 40, 50, 20, 30]])
+        self.assertEqual((answers[0].input_tokens, answers[0].output_tokens, answers[0].reasoning_tokens), (1422, 77, None))
 
 
 class LabelTest(unittest.TestCase):

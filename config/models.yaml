@@ -243,7 +243,7 @@ models:
     backend: flamingo               # NVIDIA publishes it for the same transformers class as Music Flamingo
     model_name: nvidia/audio-flamingo-next-hf
     revision: 5634886e2615c2f587dcf8b93c6edfe9907930ca
-    tested: false
+    tested: true
     settings_sent: {}
     thoughts_returned: unknown      # the model card points to a separate model, audio-flamingo-next-think-hf, for reasoning
     documented_defaults:
