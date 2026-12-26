@@ -4,6 +4,60 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-25 — Qwen's open models run with the settings Qwen used in its own tests
+
+**Status:** agreed, not built yet. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`.
+
+**Decision.** We choose no values ourselves.
+
+| | Instruct | Thinking |
+|---|---|---|
+| Random sampling | off (greedy decoding: always the most likely next token) | on |
+| Temperature, top-p, top-k | do nothing without sampling | 0.6, 0.95, 20 |
+| Repetition penalty | none | 1.0, which means none |
+| Longest answer, reasoning included | 1,024 tokens | 32,768 tokens |
+
+**Why: this is what Qwen says it did.** From the model card, section "Setting for Evaluation":
+
+> **Decoding Strategy**: For the Qwen3-Omni series across all evaluation benchmarks, `Instruct` models use greedy
+> decoding during generation without sampling. For `Thinking` models, the decoding parameters should be taken from the
+> `generation_config.json` file in the checkpoint.
+
+**Sources** (read on 2026-12-25 and 26). Links to the models' files and to code are fixed to one version, so they will not
+change. Discussions on GitHub and Hugging Face can:
+- The quote, line 2009 of the card, the same for both models:
+  - Thinking: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/README.md?code=true#L2009
+  - Instruct: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/README.md?code=true#L2009
+- The same for Instruct, confirmed on 2025-10-09 by a collaborator of Qwen's GitHub project, who was asked about it: "Yes, we
+  indeed use greedy decoding during instruction model evaluation."
+  https://github.com/QwenLM/Qwen3-Omni/issues/63#issuecomment-3384529596
+- The values for Thinking: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/generation_config.json
+- To cite the models: Xu et al. (2025), Qwen3-Omni Technical Report, https://arxiv.org/abs/2509.17765. We found nothing about
+  these settings in the paper, so cite the card for them.
+
+**How the settings reach the model.** They are not part of the prompt, and the model never sees them.
+- `transformers`, the library that runs the model, applies the Flamingo models' settings files by itself. For Qwen3-Omni it
+  does not. If we passed nothing, Thinking would run without sampling and stop at 1,024 tokens, against the quote above.
+- So the runner reads the values from Qwen's file and passes them on. None of them is typed into our code.
+- **One thing is ours:** `do_sample: true` for Thinking. Qwen's file has the three sampling values but not the switch that
+  turns sampling on, and without it they are ignored. Reported to Qwen by a user, without a reply so far:
+  https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/discussions/12
+  Qwen's text-only Thinking model has the same three values together with `do_sample: true`, which suggests that the switch
+  was forgotten here:
+  https://huggingface.co/Qwen/Qwen3-30B-A3B-Thinking-2507/blob/144afc2f379b542fdd4e85a1fcd5e1f79112d95d/generation_config.json
+- For Instruct we pass nothing. Its file has settings for speech only (`talker_...`). A separate part of the model, the Thinker,
+  writes the text, so these do not apply to it (paper, Figure 2). The 1,024 comes from `transformers`:
+  https://github.com/huggingface/transformers/blob/aadc005711da266af1f75c33185172af9d9f19bf/src/transformers/models/qwen3_omni_moe/modeling_qwen3_omni_moe.py#L3902
+- The longest answer is only where the program stops. It does not ask the model to write that much.
+
+**Limitations to state in write-ups.**
+- The quote is about Qwen's own benchmarks. Its usage examples and demo sample at 0.6, 0.95 and 20 for Instruct too:
+  https://github.com/QwenLM/Qwen3-Omni/blob/e4235853125589c789f06a2dd83e9f4126df5e9d/web_demo.py#L190
+- Without sampling a model can repeat itself without end. A collaborator of Qwen's project suggested sampling to a user with that
+  problem (https://github.com/QwenLM/Qwen3-Omni/issues/4). Such an answer would stop at the limit and be flagged `cut_off`.
+- A difference between the ratings of Instruct and Thinking can come from sampling as well as from reasoning.
+- Thinking's ratings can differ between runs.
+
 ## 2026-12-24 — Audio Flamingo Next is added, and runs like Music Flamingo
 
 **Status:** in the code, and run on three real clips on 2026-12-25.
