@@ -4,6 +4,18 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-26 — The paid Qwen API is now the backend `qwen-closed`
+
+**Status:** in the code.
+
+**Decision.** The backend `qwen` is renamed `qwen-closed`. Qwen's open models, which run on our own GPU, will be
+`qwen-open`. Records of earlier runs keep the old name, and the code reads both.
+
+**Why.** The two are run in different ways: one through Alibaba's paid API, the other by us. "Qwen" alone no longer says which.
+
+**Also changed.** `collect-results` treated every backend that it did not know as a job on our own GPU. It now names the
+problem and goes on with the other jobs.
+
 ## 2026-12-25 — Qwen's open models run with the settings Qwen used in its own tests
 
 **Status:** agreed, not built yet. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`.

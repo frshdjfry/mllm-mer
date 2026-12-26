@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from model_config import on_own_gpu
+from model_config import current_backend, on_own_gpu
 from parser import NOT_RECORDED, load_audio_sha256, load_request_metadata_index, parse_output_jsonl_text, save_parsed_results_csv
 from registry import mark_job_collected, pending_collection_records, read_registry, update_job_status
 from results_table import build_results_table, update_table
@@ -35,20 +35,22 @@ def run_collect_results(
                 clients[backend] = VertexBatchClient(project=project, location=location)
             elif backend == "openai":
                 clients[backend] = OpenAIBatchClient()
-            elif backend == "qwen":
+            elif backend == "qwen-closed":
                 from qwen_api import QwenApiClient
 
                 clients[backend] = QwenApiClient()
-            else:
+            elif on_own_gpu(backend):
                 from local_backend import LocalGpuClient
 
                 clients[backend] = LocalGpuClient()
+            else:
+                raise ValueError(f"the job list names the backend {backend!r}, which this version of the code does not know")
         return clients[backend]
 
     collected_experiments: list[str] = []
     for record in pending_records:
         try:
-            client = client_for(record.backend or "vertex")  # e.g. no key on this computer: the other jobs still count
+            client = client_for(current_backend(record.backend or "vertex"))  # e.g. no key on this computer: the other jobs still count
             if collect_job(record, client, registry_path, local_artifacts_root):
                 collected_experiments.append(record.experiment_id)
         except Exception as error:  # noqa: BLE001 - one problem job must not keep the others from being collected
@@ -200,7 +202,7 @@ def run_provenance(backend: str, experiment_dir: Path) -> dict[str, str]:
             "code_commit": commit,
             "hardware": "google_hosted",
         }
-    if backend == "qwen":
+    if current_backend(backend) == "qwen-closed":
         # A resumed run can mix code versions: then say so, rather than give the last one for every row.
         commits = sorted({qwen_commit(attempt) for attempt in info.get("attempts", [])
                           if attempt.get("answered_this_attempt", 1)})

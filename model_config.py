@@ -19,7 +19,7 @@ MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
 ALLOWED_SETTINGS = {
     "vertex": {"include_thoughts"},
     "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
-    "qwen": set(),
+    "qwen-closed": set(),
     "flamingo": set(),
 }
 # Every entry must say something about each of these, even if only "unknown".
@@ -28,8 +28,8 @@ REQUIRED_FIELDS = {
     "backend", "model_name", "tested", "settings_sent", "thoughts_returned",
     "documented_defaults", "limits", "price", "sources", "checked",
 }
-# Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24).
-RENAMED_BACKENDS = {"music-flamingo": "flamingo"}
+# Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24 and 26).
+RENAMED_BACKENDS = {"music-flamingo": "flamingo", "qwen": "qwen-closed"}
 # Backends whose models run on a GPU of ours. The other backends are vendors, who run the model themselves.
 OWN_GPU_BACKENDS = {"flamingo"}
 PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}

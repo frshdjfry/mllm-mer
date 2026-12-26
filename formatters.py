@@ -51,7 +51,7 @@ def format_request(
         return format_gemini(line, model, audio_path)
     if model.backend == "openai":
         return format_gpt(line, model, audio_path, upload_ids)
-    if model.backend == "qwen":
+    if model.backend == "qwen-closed":
         return format_qwen(line, model, audio_path, include_audio)
     if model.backend == "flamingo":
         return format_flamingo(line, model, audio_path)

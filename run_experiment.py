@@ -264,7 +264,7 @@ def send_run(
     check_registry(registry_path)
     with contextlib.ExitStack() as locks:
         folder, lock = make_run_folder(run, now or datetime.now(timezone.utc), project, location, locks)
-        if run.model.backend == "qwen":
+        if run.model.backend == "qwen-closed":
             ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, run.experiment)
         elif on_own_gpu(run.model.backend):
             client.run_lock = lock
@@ -292,7 +292,7 @@ def make_run_folder(
             check_still_to_retry(run)
         folder.mkdir(parents=True)
         # Before run_info.json, so that no other command sees this run without its lock.
-        lock = None if run.model.backend == "qwen" else locks.enter_context(only_one_at_a_time(folder))
+        lock = None if run.model.backend == "qwen-closed" else locks.enter_context(only_one_at_a_time(folder))
         native_path = folder / NATIVE_REQUESTS
         save_request_lines(run.native_requests, native_path)
         info: dict[str, Any] = {
@@ -622,7 +622,7 @@ def prepare_resume(experiment_id: str, run_id: str, experiments_root: str | Path
     """
     folder, info, experiment, lines = load_run(experiment_id, run_id, experiments_root)
     model = ModelConfig(**info["model"])
-    if model.backend != "qwen":
+    if model.backend != "qwen-closed":
         raise ValueError("Only Qwen runs can be resumed. For Gemini and GPT, use collect-results; for a Flamingo model, start a new run.")
     if (folder / RAW_OUTPUT).exists():
         raise ValueError(f"{folder} is finished; there is nothing left to send.")

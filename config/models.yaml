@@ -4,7 +4,7 @@
 # is what you will give to --model. Prompts and audio are not described here.
 #
 # Fields
-#   backend              which API or runner calls it: vertex, openai, qwen or flamingo
+#   backend              which API or runner calls it: vertex, openai, qwen-closed (Alibaba's paid API) or flamingo
 #   model_name           the exact name sent to the vendor; a dated snapshot where one exists
 #   revision             open-weight models only: the pinned Hugging Face commit
 #   tested               true once this project has had real answers from it through its API or runner
@@ -147,7 +147,7 @@ models:
     checked: 2026-12-20
 
   qwen3.5-omni-plus-2026-03-15:
-    backend: qwen
+    backend: qwen-closed
     model_name: qwen3.5-omni-plus-2026-03-15
     tested: true
     settings_sent: {}
@@ -178,7 +178,7 @@ models:
     checked: 2026-12-18
 
   qwen3.8-omni-flash:
-    backend: qwen
+    backend: qwen-closed
     model_name: qwen3.8-omni-flash  # no dated snapshot exists
     tested: true
     settings_sent: {}

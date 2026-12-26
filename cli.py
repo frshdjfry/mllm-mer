@@ -164,7 +164,7 @@ def show_and_send(run: PreparedRun, client, args: argparse.Namespace, project: s
         print("\nNothing was sent. Add --send to send it.")
         return
     folder = send_run(run, client, Path(args.registry_path), project=project, location=location)
-    if run.model.backend == "qwen" or (on_own_gpu(run.model.backend) and client.launcher == "local"):
+    if run.model.backend == "qwen-closed" or (on_own_gpu(run.model.backend) and client.launcher == "local"):
         print(f"\nDone. {summarise_run(folder)}")
     else:
         print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
@@ -179,7 +179,7 @@ def retry_command_line(args: argparse.Namespace) -> None:
             client = VertexBatchClient(project=project, location=location)
         elif backend == "openai":
             client = connect_to(OpenAIBatchClient)
-        elif backend == "qwen":
+        elif backend == "qwen-closed":
             client = connect_to_qwen()
         else:
             client = LocalGpuClient(info["machine_config"])

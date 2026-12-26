@@ -564,6 +564,35 @@ class QwenRunTest(unittest.TestCase):
         self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])
         self.assertEqual(self.info()["status"], "JOB_STATE_STOPPED")
 
+    def test_a_run_saved_with_the_old_backend_name_still_works(self) -> None:
+        """Until 2026-12-26 the backend was called qwen, and saved records are not changed."""
+        self.stop_after(2)
+        for path, new, old in ((self.registry, ",qwen-closed\n", ",qwen\n"),
+                               (self.run_folder / "run_info.json", '"backend": "qwen-closed"', '"backend": "qwen"')):
+            self.assertEqual(path.read_text().count(new), 1)
+            path.write_text(path.read_text().replace(new, old))
+
+        def collect() -> list[str]:
+            with mock.patch("local_backend.LocalGpuClient", side_effect=AssertionError("not a job on our own GPU")):
+                return run_collect_results(self.registry, self.root, None, "global")
+
+        self.assertEqual(collect(), [])
+        self.assertRegex(self.messages.getvalue(), "(?s)stopped part-way. Resume with:.*resume-run")
+        self.assertIn("Done.", self.run_cli(FakeQwen({2: Refused()}), "resume-run", "--run", RUN, "--send"))
+        self.registry.write_text(self.registry.read_text().replace(",true,", ",false,"))  # as if stopped just before the end
+        self.assertEqual(collect(), [EXPERIMENT])
+        self.assertEqual((self.info()["results"], self.info()["model"]["backend"]), ({"ok": 3, "refused": 1}, "qwen"))
+        self.assertEqual([record.backend for record in read_registry(self.registry)], ["qwen"])
+        self.assertIn("1 ok", self.run_cli(FakeQwen(), "retry-run", "--run", RUN, "--send"))
+        self.assertEqual({row["result"] for row in self.table().values()}, {"ok"})
+
+    def test_a_job_with_an_unknown_backend_is_not_taken_for_one_on_our_gpu(self) -> None:
+        self.stop_after(2)
+        self.registry.write_text(self.registry.read_text().replace(",qwen-closed\n", ",newer\n"))
+        self.assertEqual(run_collect_results(self.registry, self.root, None, "global"), [])
+        self.assertIn("Could not collect", self.messages.getvalue())
+        self.assertIn("backend 'newer', which this version of the code does not know", self.messages.getvalue())
+
     # --- the commands ----------------------------------------------------------
 
     def run_cli(self, fake: FakeQwen, *arguments: str) -> str:
