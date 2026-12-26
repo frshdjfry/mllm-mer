@@ -4,7 +4,8 @@
 # is what you will give to --model. Prompts and audio are not described here.
 #
 # Fields
-#   backend              which API or runner calls it: vertex, openai, qwen-closed (Alibaba's paid API) or flamingo
+#   backend              which API or runner calls it: vertex, openai, qwen-closed (Alibaba's paid API),
+#                        or on our own GPU: flamingo or qwen-open
 #   model_name           the exact name sent to the vendor; a dated snapshot where one exists
 #   revision             open-weight models only: the pinned Hugging Face commit
 #   tested               true once this project has had real answers from it through its API or runner
@@ -276,3 +277,57 @@ models:
       - https://github.com/huggingface/transformers/pull/44830   # why it uses Music Flamingo's class
       - https://huggingface.co/spaces/nvidia/audio-flamingo-next/blob/608b7f76fd67963ec144e636137d6bf4a18421ed/app.py   # NVIDIA's demo
     checked: 2026-12-24
+
+  # Not to be confused with Qwen3-30B-A3B-Instruct-2507 and -Thinking-2507, which cannot hear audio.
+  qwen3-omni-30b-a3b-instruct:
+    backend: qwen-open
+    model_name: Qwen/Qwen3-Omni-30B-A3B-Instruct
+    revision: 26291f793822fb6be9555850f06dfe95f2d7e695
+    tested: false
+    settings_sent: {}
+    thoughts_returned: "no"         # it answers directly; the Thinking model is the one that reasons
+    documented_defaults:
+      temperature: none             # "greedy decoding ... without sampling" in Qwen's own tests (model card), so none of
+      top_p: none                   # these three apply. Its settings file has values for speech only
+      top_k: none
+      repetition_penalty: 1.0       # no penalty: filled in by transformers
+      thinking: none
+      max_output_tokens: 1024       # not Qwen's: the value transformers uses when we send none (docs/decisions.md, 2026-12-25)
+      system_prompt: none           # its chat template adds none, and the card says to set none for tests
+    limits:
+      max_audio_seconds: 2400       # "up to 40 minutes per instance" (paper, abstract of the full text)
+    price: none                     # our own GPU: see gpu_time in run_info.json, and machine_info.json
+    sources:
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/README.md
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/generation_config.json
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/chat_template.json
+      - https://github.com/huggingface/transformers/blob/aadc005711da266af1f75c33185172af9d9f19bf/src/transformers/models/qwen3_omni_moe/modeling_qwen3_omni_moe.py   # the 1024
+      - https://arxiv.org/html/2509.17765
+    checked: 2026-12-26
+
+  qwen3-omni-30b-a3b-thinking:
+    backend: qwen-open
+    model_name: Qwen/Qwen3-Omni-30B-A3B-Thinking
+    revision: 2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b
+    tested: false
+    settings_sent:
+      do_sample: true               # turns on the three sampling values below. Qwen's settings file has the values but
+                                    # leaves out this switch (docs/decisions.md, 2026-12-25)
+    thoughts_returned: "yes"        # it writes its reasoning before the answer
+    documented_defaults:            # from its settings file, which the card says to follow. The code reads that file
+      temperature: 0.6
+      top_p: 0.95
+      top_k: 20
+      repetition_penalty: 1.0       # no penalty
+      thinking: always              # it has no other mode and no level to choose
+      max_output_tokens: 32768      # reasoning included
+      system_prompt: none
+    limits:
+      max_audio_seconds: 2400       # the same paper; it does not name one of the two models
+    price: none                     # our own GPU
+    sources:
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/README.md
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/generation_config.json
+      - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/chat_template.json
+      - https://arxiv.org/html/2509.17765
+    checked: 2026-12-26

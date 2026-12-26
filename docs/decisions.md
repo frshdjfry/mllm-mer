@@ -8,7 +8,7 @@ and give the reason.
 
 **Status:** in the code.
 
-**Decision.** The backend `qwen` is renamed `qwen-closed`. Qwen's open models, which run on our own GPU, will be
+**Decision.** The backend `qwen` is renamed `qwen-closed`. Qwen's open models, which run on our own GPU, are
 `qwen-open`. Records of earlier runs keep the old name, and the code reads both.
 
 **Why.** The two are run in different ways: one through Alibaba's paid API, the other by us. "Qwen" alone no longer says which.
@@ -18,7 +18,8 @@ problem and goes on with the other jobs.
 
 ## 2026-12-25 — Qwen's open models run with the settings Qwen used in its own tests
 
-**Status:** agreed, not built yet. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`.
+**Status:** in the code, not run on a real model yet. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`
+(backend `qwen-open`).
 
 **Decision.** We choose no values ourselves.
 
@@ -61,6 +62,13 @@ change. Discussions on GitHub and Hugging Face can:
   writes the text, so these do not apply to it (paper, Figure 2). The 1,024 comes from `transformers`:
   https://github.com/huggingface/transformers/blob/aadc005711da266af1f75c33185172af9d9f19bf/src/transformers/models/qwen3_omni_moe/modeling_qwen3_omni_moe.py#L3902
 - The longest answer is only where the program stops. It does not ask the model to write that much.
+
+**Where the reasoning goes.** Thinking writes `<think>`, its reasoning, `</think>`, and then the answer. Only what comes after
+the last `</think>` is read as the answer, as in the model's own chat template. The rest goes into `reasoning`, and its tokens
+into `reasoning_tokens`. If the reasoning never ends, there is no answer, and the request is flagged `cut_off`.
+
+**The part that speaks is left out.** Qwen3-Omni can also answer in speech. We do not load that part, which saves about 10 GB
+of GPU memory (model card). The text is written before it and does not depend on it.
 
 **Limitations to state in write-ups.**
 - The quote is about Qwen's own benchmarks. Its usage examples and demo sample at 0.6, 0.95 and 20 for Instruct too:

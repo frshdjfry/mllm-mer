@@ -20,7 +20,7 @@ from typing import Any
 
 # Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
 # 2.17.0. Qwen: finish_reason in the openai package 3.74.1. GPT: IncompleteDetails in the same package,
-# or "completed". Models on our own GPU: flamingo.py.
+# or "completed". Models on our own GPU: flamingo.py and qwen_omni.py.
 REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
 LENGTH_REASONS = {"MAX_TOKENS", "length", "max_output_tokens"}
 USUAL_REASONS = {"STOP", "stop", "completed"}
@@ -80,14 +80,14 @@ def model_served(response: dict[str, Any]) -> str:
 
 
 def read_candidate(line: dict[str, Any]) -> tuple[tuple[str, str] | None, dict[str, Any]]:
-    """Gemini's layout, in which we also save the answers of Qwen and the Flamingo models.
+    """Gemini's layout, in which we also save the answers of Qwen and of the models on our own GPU.
 
     Returns why there is no answer to read (label and note), or None, and the columns about the answer.
     """
     response = line.get("response") or {}
     candidate = (response.get("candidates") or [{}])[0]
     parts = (candidate.get("content") or {}).get("parts") or []
-    thoughts = "\n".join(part.get("text") or "" for part in parts if part.get("thought"))  # Gemini
+    thoughts = "\n".join(part.get("text") or "" for part in parts if part.get("thought"))  # Gemini, and models on our own GPU
     finish_reason = candidate.get("finishReason") or ""
     about = {
         "raw_answer": "".join(part.get("text") or "" for part in parts if not part.get("thought")),
@@ -249,7 +249,7 @@ def count_tokens(usage: dict[str, Any]) -> dict[str, int | None]:
         reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage["completion_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}
-    if "input_tokens" in usage:  # GPT: the same. Flamingo models: no reasoning reported
+    if "input_tokens" in usage:  # GPT: the same. Also the models on our own GPU; Flamingo has no reasoning
         reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
         return {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"] - (reasoning or 0),
                 "reasoning_tokens": reasoning}

@@ -22,6 +22,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,7 @@ MODELS = {
     "gpt": ("gpt-6.3-astra", "/data/example"),
     "qwen": ("qwen3.5-omni-plus-2026-03-15", "/data/example"),
     "music_flamingo": ("music-flamingo-2601-hf", "/data/example"),
+    "qwen_open": ("qwen3-omni-30b-a3b-instruct", "/data/example"),
 }
 
 
@@ -100,6 +102,20 @@ class FormatterTest(unittest.TestCase):
         self.line["parts"][1]["text"] = "Rate this <sound>."
         with self.assertRaisesRegex(ValueError, "<sound>"):
             format_request(self.line, load_model("music-flamingo-2601-hf"), "/data/example")
+
+    def test_both_open_models_of_qwen_are_given_the_same_as_flamingo(self) -> None:
+        for line in request_lines():
+            instruct, thinking = (format_request(line, load_model(f"qwen3-omni-30b-a3b-{name}"), "/data/example")
+                                  for name in ("instruct", "thinking"))
+            self.assertEqual(instruct, thinking)
+            if not audio_comes_last(line):
+                self.assertEqual(instruct, format_request(line, load_model("music-flamingo-2601-hf"), "/data/example"))
+
+    def test_open_qwen_refuses_its_own_audio_marks_in_the_text(self) -> None:
+        for mark in ("<|audio_start|>", "<|audio_pad|>", "<|audio_end|>"):
+            self.line["parts"][1]["text"] = f"Rate this {mark}."
+            with self.assertRaisesRegex(ValueError, re.escape(mark)):
+                format_request(self.line, load_model("qwen3-omni-30b-a3b-thinking"), "/data/example")
 
     def test_gemini_needs_a_cloud_storage_folder(self) -> None:
         with self.assertRaisesRegex(ValueError, "Cloud Storage"):

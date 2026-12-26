@@ -29,7 +29,7 @@ from vertex_batch import VertexBatchClient
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen Omni, Flamingo).")
+    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen, Flamingo).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     build_requests_parser = subparsers.add_parser(
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: gemini-batch-runs in the audio's bucket)",
     )
     run_parser.add_argument(
-        "--machine-config", help="[Flamingo] YAML saying how to start a job on this computer "
+        "--machine-config", help="[Models on our own GPU: Flamingo, Qwen3-Omni] YAML saying how to start a job on this computer "
         "(copy config/cambridge-hpc.example.yaml)",
     )
     run_parser.add_argument("--send", action="store_true", help="Really send the requests. Without it, nothing is sent")
@@ -133,10 +133,10 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     try:
         backend = load_model(args.model).backend
         if args.machine_config and not on_own_gpu(backend):
-            parser.error("--machine-config is only for the Flamingo models; remove it")
+            parser.error("--machine-config is only for models on our own GPU; remove it")
         if on_own_gpu(backend):
             if not args.machine_config:
-                parser.error("--machine-config is required for the Flamingo models")
+                parser.error("--machine-config is required for models on our own GPU")
             client = LocalGpuClient(load_machine_config(args.machine_config))
         elif backend == "vertex":
             if not args.project:

@@ -28,8 +28,12 @@ class ModelsFileTest(unittest.TestCase):
         self.assertEqual(set(load_models()), {
             "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite", "gpt-6.3-astra",
             "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
-            "audio-flamingo-next-hf",
+            "audio-flamingo-next-hf", "qwen3-omni-30b-a3b-instruct", "qwen3-omni-30b-a3b-thinking",
         })
+
+    def test_only_the_open_thinking_model_of_qwen_gets_a_setting(self) -> None:
+        sent = {key: model.settings_sent for key, model in load_models().items() if model.backend == "qwen-open"}
+        self.assertEqual(sent, {"qwen3-omni-30b-a3b-instruct": {}, "qwen3-omni-30b-a3b-thinking": {"do_sample": True}})
 
     def test_entries_can_be_saved_in_run_info(self) -> None:
         for model in load_models().values():

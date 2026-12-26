@@ -109,7 +109,7 @@ model we run now really answered like that.
 | one column per field in the prompt file, e.g. `wonder` | The value as the model gave it. Empty if the answer does not have it. |
 | `extra_fields` | Fields the prompt file does not list, as JSON. A field with the name of one of our own columns also goes here. |
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
-| `reasoning` | Qwen: its reasoning. Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
+| `reasoning` | Qwen: its reasoning (of the open models, only Qwen3-Omni Thinking has any). Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
 **Field names** must be exactly those of the prompt file. Any other name, such as `joyful activation` for
 `joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.
@@ -121,7 +121,7 @@ A request that is not `ok` may be sent once more, unchanged, after the whole run
 with the run it belongs to. It has no rows of its own: once it has ended, it fills in the rows of
 the first run. A first answer that is `ok` is never replaced.
 
-A retry on a Flamingo model that stopped part-way cannot be continued. The answers it gave are used, and
+A retry on our own GPU that stopped part-way cannot be continued. The answers it gave are used, and
 `retry-run` sends only the others again. So one run can have two retries, but never two for one request.
 
 GPT requests that OpenAI's own checks blocked are never sent again, because OpenAI does not allow it.

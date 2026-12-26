@@ -21,6 +21,7 @@ ALLOWED_SETTINGS = {
     "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
     "qwen-closed": set(),
     "flamingo": set(),
+    "qwen-open": {"do_sample"},  # Qwen's own file leaves out this switch (docs/decisions.md, 2026-12-25)
 }
 # Every entry must say something about each of these, even if only "unknown".
 REQUIRED_DEFAULTS = {"temperature", "top_p", "top_k", "thinking", "max_output_tokens", "system_prompt"}
@@ -31,7 +32,7 @@ REQUIRED_FIELDS = {
 # Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24 and 26).
 RENAMED_BACKENDS = {"music-flamingo": "flamingo", "qwen": "qwen-closed"}
 # Backends whose models run on a GPU of ours. The other backends are vendors, who run the model themselves.
-OWN_GPU_BACKENDS = {"flamingo"}
+OWN_GPU_BACKENDS = {"flamingo", "qwen-open"}
 PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}
 OPTIONAL_FIELDS = {"revision"}
 
