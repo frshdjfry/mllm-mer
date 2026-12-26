@@ -9,7 +9,7 @@ from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
 from experiment_files import DEFAULT_ARTIFACTS_ROOT
 from local_backend import LocalGpuClient, load_machine_config
-from model_config import load_model
+from model_config import load_model, on_own_gpu
 from openai_batch import OpenAIBatchClient
 from results_table import summarise_run
 from run_experiment import (
@@ -132,9 +132,9 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     try:
         backend = load_model(args.model).backend
-        if args.machine_config and backend != "flamingo":
+        if args.machine_config and not on_own_gpu(backend):
             parser.error("--machine-config is only for the Flamingo models; remove it")
-        if backend == "flamingo":
+        if on_own_gpu(backend):
             if not args.machine_config:
                 parser.error("--machine-config is required for the Flamingo models")
             client = LocalGpuClient(load_machine_config(args.machine_config))
@@ -164,7 +164,7 @@ def show_and_send(run: PreparedRun, client, args: argparse.Namespace, project: s
         print("\nNothing was sent. Add --send to send it.")
         return
     folder = send_run(run, client, Path(args.registry_path), project=project, location=location)
-    if run.model.backend == "qwen" or (run.model.backend == "flamingo" and client.launcher == "local"):
+    if run.model.backend == "qwen" or (on_own_gpu(run.model.backend) and client.launcher == "local"):
         print(f"\nDone. {summarise_run(folder)}")
     else:
         print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")

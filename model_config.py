@@ -30,6 +30,8 @@ REQUIRED_FIELDS = {
 }
 # Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24).
 RENAMED_BACKENDS = {"music-flamingo": "flamingo"}
+# Backends whose models run on a GPU of ours. The other backends are vendors, who run the model themselves.
+OWN_GPU_BACKENDS = {"flamingo"}
 PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}
 OPTIONAL_FIELDS = {"revision"}
 
@@ -77,6 +79,11 @@ def current_backend(name: str) -> str:
     return RENAMED_BACKENDS.get(name, name)
 
 
+def on_own_gpu(name: str) -> bool:
+    """Does this backend's model run on a GPU of ours? The name may come from an old record."""
+    return current_backend(name) in OWN_GPU_BACKENDS
+
+
 def check_entry(key: str, entry: Any) -> ModelConfig:
     def require(ok: bool, message: str) -> None:
         if not ok:
@@ -94,7 +101,7 @@ def check_entry(key: str, entry: Any) -> ModelConfig:
     require(backend in ALLOWED_SETTINGS, f"backend must be one of {sorted(ALLOWED_SETTINGS)}")
     refused = set(entry["settings_sent"]) - ALLOWED_SETTINGS[backend]
     require(not refused, f"settings_sent may not contain {sorted(refused)}: these stay at the vendor's default")
-    require(backend != "flamingo" or bool(entry.get("revision")), "open-weight models need a pinned revision")
+    require(not on_own_gpu(backend) or bool(entry.get("revision")), "open-weight models need a pinned revision")
 
     require(isinstance(entry["model_name"], str) and bool(entry["model_name"]), "model_name must be text")
     require(isinstance(entry["tested"], bool), "tested must be true or false")

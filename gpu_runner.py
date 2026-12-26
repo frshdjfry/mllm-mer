@@ -1,11 +1,10 @@
-"""Runs NVIDIA's Flamingo models on this computer's GPU, with Hugging Face transformers.
+"""Answers the requests of one run with a model on this computer's GPU.
 
-Music Flamingo and Audio Flamingo Next: NVIDIA publishes both for the same transformers class.
-
-    python -m music_flamingo run-folder --run outputs/experiments/<experiment>/runs/<run>
+    python -m gpu_runner run-folder --run outputs/experiments/<experiment>/runs/<run>
 
 It reads the requests and the model from the run folder, and writes the answers there in
-the same shape as a Gemini batch output. Every setting stays at the model's own default.
+the same shape as a Gemini batch output. What differs between models, loading one and asking
+it, is in a file for each family: flamingo.py.
 
 The launcher (local_backend.py) normally starts this, directly or as a Slurm job.
 """
@@ -23,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from model_config import current_backend
 from provenance import code_version, sha256_file
 from schemas import utc_now_iso
 
@@ -68,7 +68,7 @@ def run_folder(folder: Path, answer: Callable[[list[dict[str, Any]]], dict[str, 
         shared = read_requests(folder.resolve().parent.parent / "requests.jsonl")  # the experiment's; has the checksums
         checksums = {line["request_id"]: line["audio"]["sha256"] for line in shared if line["audio"]}
         if answer is None:
-            answer, environment = load_model(model["model_name"], model["revision"])
+            answer, environment = load_model(model)
             info.update(environment)
         info["model_loaded_at"] = utc_now_iso()  # from here until finished_at, the time went into answering
         with partial_path.open("w", encoding="utf-8") as handle:
@@ -103,47 +103,16 @@ def check_audio(request: dict[str, Any], sha256: str) -> None:
             raise ValueError(f"{part['path']} was changed after the run was sent.")
 
 
-def load_model(name: str, revision: str) -> tuple[Callable[[list[dict[str, Any]]], dict[str, Any]], dict[str, Any]]:
-    """Load the pinned model once. Returns the function that answers, and a record of the software used.
+def load_model(model: dict[str, Any]) -> tuple[Callable[[list[dict[str, Any]]], dict[str, Any]], dict[str, Any]]:
+    """Load the pinned model once, with the code for its family.
 
-    generate() is given the inputs only, so every setting, the answer length included, is
-    the one in the model's own generation_config.json.
+    Returns the function that answers, and a record of the software used.
     """
-    import torch
-    import transformers
-    from transformers import AutoProcessor, MusicFlamingoForConditionalGeneration
+    if current_backend(model["backend"]) == "flamingo":
+        import flamingo
 
-    processor = AutoProcessor.from_pretrained(name, revision=revision)
-    # dtype="auto": the number format the weights were published in.
-    model = MusicFlamingoForConditionalGeneration.from_pretrained(name, revision=revision, device_map="auto", dtype="auto")
-    settings = model.generation_config
-    gpu_count = torch.cuda.device_count()
-    end_tokens = settings.eos_token_id if isinstance(settings.eos_token_id, list) else [settings.eos_token_id]
-
-    def answer(conversation: list[dict[str, Any]]) -> dict[str, Any]:
-        inputs = processor.apply_chat_template(
-            [conversation], tokenize=True, add_generation_prompt=True, return_dict=True
-        ).to(model.device, dtype=model.dtype)  # audio features must match the weights' dtype; token ids are not cast
-        tokens = model.generate(**inputs)[:, inputs.input_ids.shape[1]:]
-        return {
-            "text": processor.batch_decode(tokens, skip_special_tokens=True)[0],
-            "input_tokens": int(inputs.input_ids.shape[1]),
-            "output_tokens": int(tokens.shape[1]),
-            # An answer that does not end with an end token was cut off at the length limit.
-            "finish_reason": "STOP" if int(tokens[0, -1]) in end_tokens else "MAX_TOKENS",
-            "peak_gpu_memory_gb": round(sum(torch.cuda.max_memory_reserved(gpu) for gpu in range(gpu_count)) / 1e9, 1),
-        }
-
-    return answer, {
-        "torch": torch.__version__,
-        "transformers": transformers.__version__,
-        "cuda": torch.version.cuda or "",
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none",
-        "gpu_count": gpu_count,
-        "dtype": str(model.dtype),
-        "generation_config": settings.to_dict(),
-        "settings_used": settings_used(settings),
-    }
+        return flamingo.load_model(model["model_name"], model["revision"])
+    raise ValueError(f"There is no code to run a model of the backend {model['backend']!r} on a GPU.")
 
 
 def settings_used(settings: Any) -> dict[str, Any]:
@@ -159,7 +128,7 @@ def settings_used(settings: Any) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run a Flamingo model on this computer's GPU.")
+    parser = argparse.ArgumentParser(description="Run a model on this computer's GPU.")
     sub = parser.add_subparsers(dest="command", required=True)
     folder_parser = sub.add_parser("run-folder", help="Answer the requests in a run folder made by run-experiment.")
     folder_parser.add_argument("--run", required=True, type=Path)

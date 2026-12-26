@@ -30,7 +30,7 @@ from experiment_files import (
     DEFAULT_ARTIFACTS_ROOT, PARTIAL_OUTPUT, RAW_OUTPUT, RESULTS, RUN_INFO, load_experiment, only_one_writer, read_json,
     requests_sent, save_json,
 )
-from model_config import current_backend
+from model_config import on_own_gpu
 from qwen_api import REJECTED_FILENAME, in_use
 from schemas import ANSWER_COLUMNS, LAST_COLUMNS, REQUEST_COLUMNS, RUN_COLUMNS, write_whole
 
@@ -169,7 +169,7 @@ def is_stopped_retry(folder: Path, info: dict[str, Any]) -> bool:
 
     So its answers so far are used, and prepare_retry sends the other requests again.
     """
-    if not info.get("retry_of") or current_backend(info["model"].get("backend")) != "flamingo":
+    if not info.get("retry_of") or not on_own_gpu(info["model"].get("backend")):
         return False
     if info["status"] == SENDING:  # the window was closed or the computer restarted, unless it is still answering
         return (info.get("machine_config") or {}).get("launcher") == "local" and not in_use(folder)

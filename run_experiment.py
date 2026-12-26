@@ -50,7 +50,7 @@ from experiment_files import (
 )
 from formatters import format_request
 from local_backend import LocalGpuClient
-from model_config import ModelConfig, current_backend, load_model
+from model_config import ModelConfig, current_backend, load_model, on_own_gpu
 from openai_batch import OpenAIBatchClient, check_size
 from neutral_requests import save_request_lines
 from provenance import code_version, sha256_file
@@ -104,7 +104,7 @@ def prepare_run(
     """
     model = load_model(model_key)
     folder, experiment, lines = load_experiment(experiment_id, experiments_root)
-    if model.backend == "flamingo" and experiment["source_type"] != "audio":
+    if on_own_gpu(model.backend) and experiment["source_type"] != "audio":
         raise ValueError("The Flamingo models have no text-only experiments yet: not decided (docs/decisions.md, 2026-12-18).")
 
     if experiment["source_type"] == "audio" and not audio_folder:
@@ -242,7 +242,7 @@ def describe_run(run: PreparedRun) -> str:
         lines.insert(-1, f"Longest:    {longest:g} s; this model accepts up to {run.model.limits['max_audio_seconds']:g} s")
     if not run.model.tested:
         lines.append("Note:       this model has not been tested yet (config/models.yaml); try 2-3 songs first")
-    if run.retry_of and run.model.backend == "flamingo":
+    if run.retry_of and run.model.documented_defaults["temperature"] == "none":
         lines.append("Note:       this model does not answer at random by default, so it will probably answer the same again")
     if run.earlier_runs and not run.retry_of:
         lines.append(f"Note:       already sent to this model: {', '.join(run.earlier_runs)}. Sending again costs again")
@@ -266,7 +266,7 @@ def send_run(
         folder, lock = make_run_folder(run, now or datetime.now(timezone.utc), project, location, locks)
         if run.model.backend == "qwen":
             ask_qwen(folder, run.lines, run.model, run.audio_folder, client, registry_path, run.experiment)
-        elif run.model.backend == "flamingo":
+        elif on_own_gpu(run.model.backend):
             client.run_lock = lock
             start_on_gpu(folder, run.model, client, registry_path, run.experiment)
         else:

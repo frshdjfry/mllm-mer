@@ -1,7 +1,7 @@
-"""Starts runs of the Flamingo models, as a Slurm job or on this computer's own GPU.
+"""Starts runs of the models on a GPU of ours, as a Slurm job or on this computer's own GPU.
 
 Offers the same methods as VertexBatchClient, so collect.py treats every backend
-alike. The runner is music_flamingo.py. How to start a job on one computer (account,
+alike. The runner is gpu_runner.py. How to start a job on one computer (account,
 partition, Python environment) comes from a machine config, not from code; see
 config/cambridge-hpc.example.yaml.
 
@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from music_flamingo import FAILURE_FILENAME, MACHINE_INFO_FILENAME
+from gpu_runner import FAILURE_FILENAME, MACHINE_INFO_FILENAME
 from schemas import BatchJobSubmission, utc_now_iso
 
 REPO_DIR = Path(__file__).resolve().parent
@@ -75,7 +75,7 @@ class LocalGpuClient:
         submitted_at = utc_now_iso()
         if self.launcher == "local":
             python = (self.machine.get("local") or {}).get("python") or sys.executable
-            # Run from the repository, as the Slurm script does, so `-m music_flamingo` is found
+            # Run from the repository, as the Slurm script does, so `-m gpu_runner` is found
             # whatever folder the CLI was started from.
             hf_home = (self.machine.get("runtime") or {}).get("hf_home")
             result = subprocess.run(
@@ -111,14 +111,14 @@ class LocalGpuClient:
                 # Slurm says done; trust it only if the runner wrote its output.
                 return self._status_from_files(Path(output_uri_prefix))
             return state
-        raise ValueError(f"Not a flamingo job id: {job_id}")
+        raise ValueError(f"Not a job on our own GPU: {job_id}")
 
     def get_batch_job(self, job_id: str) -> str:
         return job_id
 
     def download_job_output_text(self, batch_job: Any, output_uri_prefix: str | None = None) -> str:
         if not output_uri_prefix:
-            raise ValueError("output_uri_prefix is required for flamingo jobs.")
+            raise ValueError("output_uri_prefix is required for jobs on our own GPU.")
         return (Path(output_uri_prefix) / OUTPUT_FILENAME).read_text(encoding="utf-8")
 
     def job_is_finished(self, status: str) -> bool:
@@ -155,7 +155,7 @@ class LocalGpuClient:
         return round(ran.total_seconds()), machine["gpu_count"], MACHINE_INFO_FILENAME
 
     def runner_command(self, output_dir: Path, python: str) -> list[str]:
-        return [python, "-m", "music_flamingo", "run-folder", "--run", str(output_dir.resolve())]
+        return [python, "-m", "gpu_runner", "run-folder", "--run", str(output_dir.resolve())]
 
     def slurm_script(self, job_name: str, output_dir: Path) -> str:
         slurm = self.machine["slurm"]

@@ -1,4 +1,4 @@
-"""Tests of running an experiment on a Flamingo model (run_experiment.py, music_flamingo.py, local_backend.py).
+"""Tests of running an experiment on a Flamingo model (run_experiment.py, gpu_runner.py, flamingo.py, local_backend.py).
 
 No GPU, no Slurm and no model: each is replaced by a fake.
 """
@@ -25,8 +25,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 import cli  # noqa: E402
+import flamingo  # noqa: E402
+import gpu_runner  # noqa: E402
 import local_backend  # noqa: E402
-import music_flamingo  # noqa: E402
 import results_table  # noqa: E402
 from collect import run_collect_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
@@ -89,7 +90,7 @@ class FlamingoRunTest(unittest.TestCase):
 
     def run_model(self, answer=fake_answer) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
-            music_flamingo.run_folder(self.run_folder, answer=answer)
+            gpu_runner.run_folder(self.run_folder, answer=answer)
 
     # --- as a Slurm job --------------------------------------------------------
 
@@ -100,7 +101,7 @@ class FlamingoRunTest(unittest.TestCase):
         script = (self.run_folder / "slurm_job.sh").read_text()
         for expected in ("#SBATCH --account test-account", "#SBATCH --gres=gpu:1", "export HF_HOME=/rds/user/abc123/",
                          f"#SBATCH --output={self.run_folder.resolve()}/slurm-%j.out",
-                         f"/rds/user/abc123/hpc-work/envs/music-flamingo/bin/python -m music_flamingo run-folder --run {self.run_folder.resolve()}"):
+                         f"/rds/user/abc123/hpc-work/envs/music-flamingo/bin/python -m gpu_runner run-folder --run {self.run_folder.resolve()}"):
             self.assertIn(expected, script)
         self.assertEqual((self.info()["status"], self.info()["job"]["job_id"]), ("JOB_STATE_PENDING", "slurm:4242"))
         self.assertEqual(self.info()["machine_config"]["slurm"]["partition"], "ampere")
@@ -178,7 +179,7 @@ class FlamingoRunTest(unittest.TestCase):
     def run_here(self, answer):
         """Stands in for starting the runner as its own program."""
         def run(command, cwd, env, pass_fds):
-            self.assertEqual(command[1:], ["-m", "music_flamingo", "run-folder", "--run", str(self.run_folder.resolve())])
+            self.assertEqual(command[1:], ["-m", "gpu_runner", "run-folder", "--run", str(self.run_folder.resolve())])
             self.assertEqual((cwd, env["HF_HOME"]), (REPO, "/models"))
             try:
                 self.run_model(answer)
@@ -368,6 +369,14 @@ class FlamingoRunTest(unittest.TestCase):
 
     # --- the model itself, replaced by a fake transformers -----------------------
 
+    def test_the_runner_uses_the_code_of_the_models_family(self) -> None:
+        for backend in ("flamingo", "music-flamingo"):  # the second is in records from before 2026-12-24
+            with self.subTest(backend), mock.patch.object(flamingo, "load_model", return_value=("answer", {})) as load:
+                self.assertEqual(gpu_runner.load_model({"backend": backend, "model_name": "example/model", "revision": "abc"}), ("answer", {}))
+                load.assert_called_once_with("example/model", "abc")
+        with self.assertRaisesRegex(ValueError, "no code to run .*'vertex'"):
+            gpu_runner.load_model({"backend": "vertex", "model_name": "example/model", "revision": ""})
+
     def test_the_model_is_pinned_and_gets_no_settings_from_us(self) -> None:
         class Tokens:
             """A tiny stand-in for a torch tensor: one row of token numbers."""
@@ -397,7 +406,7 @@ class FlamingoRunTest(unittest.TestCase):
         for key in ("music-flamingo-2601-hf", "audio-flamingo-next-hf"):
             entry = load_model(key)
             with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
-                answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
+                answer, environment = flamingo.load_model(entry.model_name, entry.revision)
                 for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
                     model.generate.return_value = Tokens([1, 2, 7, 8, end])
                     self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason,

@@ -237,7 +237,7 @@ outputs/registry/experiments_registry.csv    every job sent
 | `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
 | `formatters.py` | Turn a request into each model's own format |
 | `run_experiment.py` | Check, send, resume, retry and record a run |
-| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
+| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `gpu_runner.py`, `flamingo.py` | Talk to each model |
 | `collect.py`, `registry.py` | Fetch answers, list the jobs |
 | `answers.py`, `results_table.py` | Read and label each answer; make `results.csv` |
 | `experiment_files.py`, `schemas.py` | The files of an experiment, and their columns |
