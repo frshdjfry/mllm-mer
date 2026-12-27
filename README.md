@@ -148,10 +148,15 @@ These need a GPU, and a pinned Python environment for each family on that comput
 | | Flamingo (Music Flamingo, Audio Flamingo Next) | Qwen3-Omni (Instruct, Thinking) |
 |---|---|---|
 | Environment | `requirements-music-flamingo.txt` | `requirements-qwen-omni.txt` |
-| GPU memory | 17.3 GB at most, for three clips of 22 to 68 seconds; longer songs have not been tried | not measured yet. For a 15-second video, Qwen's card says at least 69 GB (Thinking) and 79 GB (Instruct, with its speech part, which we leave out) |
+| GPU memory | 17.3 GB at most, for three clips of 22 to 68 seconds; longer songs have not been tried | 65.2 GB (Instruct) and 64.8 GB (Thinking) at most, for the same three clips |
 | Licence | NVIDIA OneWay Noncommercial: non-commercial research only | Apache 2.0 |
 
 Qwen3-Omni Instruct answers directly. Thinking writes its reasoning first, which goes into the column `reasoning`.
+On Cambridge HPC, they took 8 and 17 minutes to load, and then about 20 and 90 seconds per clip. Set `time` in the
+machine config to match: a job that takes longer is stopped.
+
+To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`. Install the packages in
+a new login without it: its older libraries stop `git` from working, and `transformers` is installed with `git`.
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`

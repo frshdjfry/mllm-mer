@@ -283,7 +283,7 @@ models:
     backend: qwen-open
     model_name: Qwen/Qwen3-Omni-30B-A3B-Instruct
     revision: 26291f793822fb6be9555850f06dfe95f2d7e695
-    tested: false
+    tested: true
     settings_sent: {}
     thoughts_returned: "no"         # it answers directly; the Thinking model is the one that reasons
     documented_defaults:
@@ -309,7 +309,7 @@ models:
     backend: qwen-open
     model_name: Qwen/Qwen3-Omni-30B-A3B-Thinking
     revision: 2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b
-    tested: false
+    tested: true
     settings_sent:
       do_sample: true               # turns on the three sampling values below. Qwen's settings file has the values but
                                     # leaves out this switch (docs/decisions.md, 2026-12-25)

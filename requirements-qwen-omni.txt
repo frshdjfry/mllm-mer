@@ -1,6 +1,6 @@
 # Pinned environment for Qwen's open models, Qwen3-Omni (GPU machine only). Python 3.10.
 # The same versions as requirements-music-flamingo.txt, plus pillow and torchvision, which the
-# model's processor needs also when there are no pictures. Not tried yet.
+# model's processor needs also when there are no pictures. Run on Cambridge HPC on 2026-12-27.
 # Install: python -m pip install -r requirements-qwen-omni.txt
 accelerate==1.13.0
 annotated-doc==0.0.4

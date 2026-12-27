@@ -18,7 +18,7 @@ problem and goes on with the other jobs.
 
 ## 2026-12-25 — Qwen's open models run with the settings Qwen used in its own tests
 
-**Status:** in the code, not run on a real model yet. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`
+**Status:** in the code, and run on three real clips on 2026-12-27. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`
 (backend `qwen-open`).
 
 **Decision.** We choose no values ourselves.
@@ -70,7 +70,28 @@ into `reasoning_tokens`. If the reasoning never ends, there is no answer, and th
 **The part that speaks is left out.** Qwen3-Omni can also answer in speech. We do not load that part, which saves about 10 GB
 of GPU memory (model card). The text is written before it and does not depend on it.
 
+**The first run (2026-12-27).** The same three clips and prompt as the two Flamingo models, on one A100 (80 GB) each.
+
+| | Instruct | Thinking |
+|---|---|---|
+| Answers | 3 `ok`, all inside a code block (repair `code_block`) | 3 `ok`, no repair |
+| GPU memory reserved, at most | 65.2 GB | 64.8 GB |
+| Loading the model | 7.6 minutes | 16.6 minutes |
+| Three answers | 1.1 minutes | 4.5 minutes |
+| GPU hours | 0.149 | 0.362 |
+| Tokens: input, answer, reasoning | 2,479, 269, 0 | 2,479, 257, 1,815 |
+
+The two loaded on different computers of the cluster, so the difference in loading time need not come from the models.
+The parser was not changed.
+
+**A warning in Thinking's log is harmless.** `transformers` says that temperature, top-p and top-k "are not valid and may be
+ignored". It says so when it reads Qwen's settings file, which lacks the switch for sampling. We pass the switch afterwards.
+Checked on 2026-12-27 with our code and a tiny model with random weights: the same question four times gave four different
+answers with Thinking's settings, and four times the same with Instruct's.
+
 **Limitations to state in write-ups.**
+- Thinking may recognise a song, or believe that it does: in one of the three answers, its reasoning named a title and an
+  artist. We have not checked whether they were right. A rating can then rest on what the model knows, not only on what it hears.
 - The quote is about Qwen's own benchmarks. Its usage examples and demo sample at 0.6, 0.95 and 20 for Instruct too:
   https://github.com/QwenLM/Qwen3-Omni/blob/e4235853125589c789f06a2dd83e9f4126df5e9d/web_demo.py#L190
 - Without sampling a model can repeat itself without end. A collaborator of Qwen's project suggested sampling to a user with that
