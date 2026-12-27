@@ -1,7 +1,7 @@
 [project]
 name = "gemini-batch-audio-cli"
 version = "0.1.0"
-description = "Listening experiments with audio language models (Gemini, GPT, Qwen Omni, Flamingo)."
+description = "Listening experiments with audio language models (Gemini, GPT, Qwen, Flamingo)."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -18,6 +18,16 @@ qwen = ["openai>=3.74.1"]
 # For the exact tested versions use requirements-music-flamingo.txt.
 music-flamingo = [
   "torch==2.11.0",
+  "transformers @ git+https://github.com/huggingface/transformers@aadc005711da266af1f75c33185172af9d9f19bf",
+  "accelerate==1.13.0",
+  "librosa==0.11.0",
+  "soundfile==0.13.1",
+]
+# The same for Qwen's open models, Qwen3-Omni: requirements-qwen-omni.txt.
+qwen-omni = [
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+  "pillow==12.3.0",
   "transformers @ git+https://github.com/huggingface/transformers@aadc005711da266af1f75c33185172af9d9f19bf",
   "accelerate==1.13.0",
   "librosa==0.11.0",

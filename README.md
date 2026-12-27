@@ -10,6 +10,7 @@ to every model:
 | GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo, Audio Flamingo Next | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf`, `audio-flamingo-next-hf` |
+| Qwen3-Omni, Qwen's open models | the same | `qwen3-omni-30b-a3b-instruct`, `qwen3-omni-30b-a3b-thinking` |
 
 Why things are as they are: `docs/decisions.md`. Every field of the request file:
 `docs/request-schema.md`. Every label and column of the results table: `docs/results-table.md`.
@@ -20,7 +21,7 @@ Why things are as they are: `docs/decisions.md`. Every field of the request file
 2. **`run-experiment`** checks everything and shows what one model would receive. It sends
    only with `--send`. Run it once per model; every model gets the same requests.
 3. **`collect-results`** fetches the answers of Gemini, GPT and Slurm runs when they are ready.
-   Qwen answers while the command runs, so there is nothing to collect.
+   Qwen's paid API answers while the command runs, so there is nothing to collect.
 4. **`results.csv`** is made each time answers arrive: one table per experiment, for all models.
 5. **`retry-run`** sends the requests without a usable answer once more, if you want.
 
@@ -45,10 +46,10 @@ export GOOGLE_CLOUD_PROJECT="your-project-id"
 **GPT.** Copy `.env.example` to `.env` (gitignored) and fill in `OPENAI_API_KEY`. If your computer already
 sets `OPENAI_API_KEY`, that one is used instead.
 
-**Qwen.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
+**Qwen Omni.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
 `QWEN_BASE_URL`. Singapore and Beijing have different keys and addresses.
 
-**The Flamingo models.** See [below](#flamingo-models).
+**Flamingo and Qwen3-Omni.** See [below](#models-on-your-own-gpu).
 
 ## 1. Build an experiment
 
@@ -71,7 +72,7 @@ first request. Nothing is built if an audio file is missing or does not match it
 
 **For a text-only experiment,** give `--transcriptions` instead: a CSV with `file_id`,
 `transcription` and optionally `trials` ([example](examples/transcriptions.csv)). Not for
-the Flamingo models.
+the models on your own GPU.
 
 **The prompt spec** is a YAML file: one fixed question ([example](examples/simple_prompt.yaml)),
 or a template asked once per value ([example](examples/templated_emotion_prompt.yaml)).
@@ -96,15 +97,17 @@ This checks and shows, and sends nothing. Add `--send` to send it. `--audio-fold
 |---|---|---|
 | Gemini | `gs://bucket/folder`, a copy of the folder the experiment was built from | The original folder, on the same computer: the bucket's files are checked against it. Without audio: `--batch-folder gs://...` |
 | GPT | a local folder; wav, mp3, m4a or ogg, each file up to 100 MB | |
-| Qwen | a local folder; each file under 10 MB once encoded | |
-| Flamingo models | a local folder on the computer with the GPU | `--machine-config` |
+| Qwen Omni | a local folder; each file under 10 MB once encoded | |
+| Flamingo, Qwen3-Omni | a local folder on the computer with the GPU | `--machine-config` |
 
 **A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
-for Music Flamingo and GPT, 30 minutes for Audio Flamingo Next, 3 hours for Qwen, 8.4 hours for Gemini.
+for Music Flamingo and GPT, 30 minutes for Audio Flamingo Next, 40 minutes
+for Qwen3-Omni, 3 hours for Qwen Omni, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
-defaults, listed with their sources in `config/models.yaml`. The exceptions do not change how a model
-answers: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
+defaults, listed with their sources in `config/models.yaml`. One exception changes how a model answers: we turn random
+sampling on for Qwen3-Omni Thinking, because Qwen's settings file has the values for it but not the switch
+(`docs/decisions.md`, 2026-12-25). The others do not: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
 the answers for later use and not to cache the requests, which would cost extra. There is no seed option, because seeds did not make
 answers repeatable; use `trials` to measure how much they vary.
 
@@ -119,7 +122,7 @@ answers repeatable; use `trials` to measure how much they vary.
 - **If OpenAI rejects the whole request file,** it says so only after the job was made. `collect-results`
   then shows the reason. No song was processed, so fix the problem and send it again: `run-experiment`, or `retry-run` if it was a retry.
 
-### If a Qwen run stops
+### If a run on Qwen's paid API stops
 
 The answers so far are kept, and the command to continue is printed:
 
@@ -135,22 +138,32 @@ screen, and the run goes on. Five failed requests in a row stop the run, because
 then probably the account or the connection: solve it before you resume. `resume-run` does not
 send the failed requests again; [`retry-run`](#5-send-failed-requests-once-more) does.
 
-Qwen only repeats back the model name we asked for, so it does not prove which version
+The paid API only repeats back the model name we asked for, so it does not prove which version
 answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
 
-### Flamingo models
+### Models on your own GPU
 
-Music Flamingo and Audio Flamingo Next need a GPU, and the pinned environment in
-`requirements-music-flamingo.txt` on that computer. Both run with the same software. For three
-clips of 22 to 68 seconds, each model took 17.3 GB of GPU memory at most; longer songs have not been tried. The
-models are for non-commercial research only (NVIDIA OneWay Noncommercial License).
+These need a GPU, and a pinned Python environment for each family on that computer:
+
+| | Flamingo (Music Flamingo, Audio Flamingo Next) | Qwen3-Omni (Instruct, Thinking) |
+|---|---|---|
+| Environment | `requirements-music-flamingo.txt` | `requirements-qwen-omni.txt` |
+| GPU memory | 17.3 GB at most, for three clips of 22 to 68 seconds; longer songs have not been tried | 65.2 GB (Instruct) and 64.8 GB (Thinking) at most, for the same three clips |
+| Licence | NVIDIA OneWay Noncommercial: non-commercial research only | Apache 2.0 |
+
+Qwen3-Omni Instruct answers directly. Thinking writes its reasoning first, which goes into the column `reasoning`.
+On Cambridge HPC, they took 8 and 17 minutes to load, and then about 20 and 90 seconds per clip. Set `time` in the
+machine config to match: a job that takes longer is stopped.
+
+To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`, and unload it before you
+install the packages: its older libraries stop `git` from working, and `transformers` is installed with `git`.
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
 submits a Slurm job, `launcher: local` runs straight away. Run `collect-results` on the
 cluster, where `sacct` can see the job.
 
-Each model's chat template adds a system prompt of its own (quoted in `config/models.yaml`).
+The chat template of each Flamingo model adds a system prompt of its own (quoted in `config/models.yaml`). Qwen3-Omni's adds none.
 
 ## 3. Collect the answers
 
@@ -199,14 +212,14 @@ them once more, with the same audio, prompt and settings. For Gemini, GPT and Sl
 - **Once at most,** and never because of a rating's value.
 - **An `ok` answer is never replaced.** The table says which attempt a row shows (`attempt`) and
   how the first one failed (`first_failure`). Count failure rates from `first_failure`.
-- **The run must have ended.** If a Qwen run stopped, use `resume-run` first.
+- **The run must have ended.** If a run on Qwen's paid API stopped, use `resume-run` first.
 - **What OpenAI's own checks blocked is never sent again,** because OpenAI does not allow it.
 - **If a Gemini or GPT retry loses the connection or is killed while it is being sent,** the vendor may still have
   it. The next `retry-run` then says which job to look for. If it is not there, add
   `--not-received <run>`. If it is, no command collects its answers yet.
-- **A retry on a Flamingo model that stopped part-way** keeps its answers. Use `retry-run` on the first
+- **A retry on your own GPU that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
-- **The Flamingo models** do not answer at random by default, so they will probably answer the same.
+- **The Flamingo models and Qwen3-Omni Instruct** do not answer at random by default, so they will probably answer the same.
 
 ## What is saved
 
@@ -218,11 +231,11 @@ outputs/experiments/<experiment>/
 ├── results.csv              the answers of every run, made from the files below
 └── runs/<model>__<time>/    one folder per run; a retry has its own, marked with retry_of
     ├── run_info.json        model, settings, audio folder, checks, job, dates, count of each label
-    ├── native_requests.jsonl  exactly what was sent (Qwen, GPT: with the audio named, not included)
+    ├── native_requests.jsonl  exactly what was sent (Qwen's paid API, GPT: with the audio named, not included)
     ├── upload_ids.json      GPT only: the ID that OpenAI gave each song
     ├── raw_output.jsonl     the answers as returned
-    ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
-    └── machine_info.json    Flamingo models only: GPU, software and the settings used
+    ├── rejected_requests.jsonl  Qwen's paid API only, if any failed: the requests that got an error instead
+    └── machine_info.json    models on your own GPU only: GPU, software and the settings used
 outputs/registry/experiments_registry.csv    every job sent
 ```
 
@@ -237,7 +250,7 @@ outputs/registry/experiments_registry.csv    every job sent
 | `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
 | `formatters.py` | Turn a request into each model's own format |
 | `run_experiment.py` | Check, send, resume, retry and record a run |
-| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `music_flamingo.py` | Talk to each model |
+| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `gpu_runner.py`, `flamingo.py`, `qwen_omni.py` | Talk to each model |
 | `collect.py`, `registry.py` | Fetch answers, list the jobs |
 | `answers.py`, `results_table.py` | Read and label each answer; make `results.csv` |
 | `experiment_files.py`, `schemas.py` | The files of an experiment, and their columns |

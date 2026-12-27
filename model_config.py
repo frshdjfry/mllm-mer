@@ -19,8 +19,9 @@ MODELS_PATH = Path(__file__).resolve().parent / "config" / "models.yaml"
 ALLOWED_SETTINGS = {
     "vertex": {"include_thoughts"},
     "openai": {"reasoning_summary", "store", "prompt_cache_mode"},
-    "qwen": set(),
+    "qwen-closed": set(),
     "flamingo": set(),
+    "qwen-open": {"do_sample"},  # Qwen's own file leaves out this switch (docs/decisions.md, 2026-12-25)
 }
 # Every entry must say something about each of these, even if only "unknown".
 REQUIRED_DEFAULTS = {"temperature", "top_p", "top_k", "thinking", "max_output_tokens", "system_prompt"}
@@ -28,8 +29,10 @@ REQUIRED_FIELDS = {
     "backend", "model_name", "tested", "settings_sent", "thoughts_returned",
     "documented_defaults", "limits", "price", "sources", "checked",
 }
-# Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24).
-RENAMED_BACKENDS = {"music-flamingo": "flamingo"}
+# Backends whose name we changed. Records of earlier runs keep the old name (docs/decisions.md, 2026-12-24 and 26).
+RENAMED_BACKENDS = {"music-flamingo": "flamingo", "qwen": "qwen-closed"}
+# Backends whose models run on a GPU of ours. The other backends are vendors, who run the model themselves.
+OWN_GPU_BACKENDS = {"flamingo", "qwen-open"}
 PRICE_FIELDS = {"sent_as", "input_text", "input_audio", "output", "source", "checked"}
 OPTIONAL_FIELDS = {"revision"}
 
@@ -77,6 +80,11 @@ def current_backend(name: str) -> str:
     return RENAMED_BACKENDS.get(name, name)
 
 
+def on_own_gpu(name: str) -> bool:
+    """Does this backend's model run on a GPU of ours? The name may come from an old record."""
+    return current_backend(name) in OWN_GPU_BACKENDS
+
+
 def check_entry(key: str, entry: Any) -> ModelConfig:
     def require(ok: bool, message: str) -> None:
         if not ok:
@@ -94,7 +102,7 @@ def check_entry(key: str, entry: Any) -> ModelConfig:
     require(backend in ALLOWED_SETTINGS, f"backend must be one of {sorted(ALLOWED_SETTINGS)}")
     refused = set(entry["settings_sent"]) - ALLOWED_SETTINGS[backend]
     require(not refused, f"settings_sent may not contain {sorted(refused)}: these stay at the vendor's default")
-    require(backend != "flamingo" or bool(entry.get("revision")), "open-weight models need a pinned revision")
+    require(not on_own_gpu(backend) or bool(entry.get("revision")), "open-weight models need a pinned revision")
 
     require(isinstance(entry["model_name"], str) and bool(entry["model_name"]), "model_name must be text")
     require(isinstance(entry["tested"], bool), "tested must be true or false")

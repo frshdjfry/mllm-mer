@@ -1,4 +1,4 @@
-"""Tests of running an experiment on a Flamingo model (run_experiment.py, music_flamingo.py, local_backend.py).
+"""Tests of running an experiment on a Flamingo model (run_experiment.py, gpu_runner.py, flamingo.py, local_backend.py).
 
 No GPU, no Slurm and no model: each is replaced by a fake.
 """
@@ -25,8 +25,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 import cli  # noqa: E402
+import flamingo  # noqa: E402
+import gpu_runner  # noqa: E402
 import local_backend  # noqa: E402
-import music_flamingo  # noqa: E402
 import results_table  # noqa: E402
 from collect import run_collect_results  # noqa: E402
 from experiment import build_experiment  # noqa: E402
@@ -48,7 +49,11 @@ def fake_answer(conversation: list[dict]) -> dict:
     return {"text": json.dumps({"joy": 5, "heard": Path(conversation[0]["content"][0]["path"]).name}), "input_tokens": 9, "output_tokens": 7, "finish_reason": "STOP"}
 
 
-class FlamingoRunTest(unittest.TestCase):
+class GpuRunCase(unittest.TestCase):
+    """An experiment with two songs, and stand-ins for Slurm and the model. test_run_experiment_qwen_open.py uses it too."""
+
+    model = MODEL
+
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -68,14 +73,14 @@ class FlamingoRunTest(unittest.TestCase):
         (self.tmp / "prompt.yaml").write_text(PROMPT)
         self.experiment = build_experiment("example", self.tmp / "prompt.yaml", self.root, audio_list=self.tmp / "songs.csv",
                                            audio_folder=self.audio, now=NOW)
-        self.run_folder = self.experiment / "runs" / f"{MODEL}__20260102T0304"
+        self.run_folder = self.experiment / "runs" / f"{self.model}__20260102T0304"
         self.slurm_config = self.tmp / "hpc.yaml"
         self.slurm_config.write_text(EXAMPLE_CONFIG.read_text().replace("<CRSID>", "abc123").replace("<SLURM_ACCOUNT>", "test-account"))
         self.local_config = self.tmp / "here.yaml"
         self.local_config.write_text("launcher: local\nruntime:\n  hf_home: /models\n")
 
     def prepare(self, **changes):
-        inputs = {"experiment_id": EXPERIMENT, "model_key": MODEL, "experiments_root": self.root, "audio_folder": str(self.audio)}
+        inputs = {"experiment_id": EXPERIMENT, "model_key": self.model, "experiments_root": self.root, "audio_folder": str(self.audio)}
         return prepare_run(**{**inputs, **changes})
 
     def send(self, config: Path, run) -> Path:
@@ -89,8 +94,22 @@ class FlamingoRunTest(unittest.TestCase):
 
     def run_model(self, answer=fake_answer) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
-            music_flamingo.run_folder(self.run_folder, answer=answer)
+            gpu_runner.run_folder(self.run_folder, answer=answer)
 
+    def run_here(self, answer):
+        """Stands in for starting the runner as its own program."""
+        def run(command, cwd, env, pass_fds):
+            self.assertEqual(command[1:], ["-m", "gpu_runner", "run-folder", "--run", str(self.run_folder.resolve())])
+            self.assertEqual((cwd, env["HF_HOME"]), (REPO, "/models"))
+            try:
+                self.run_model(answer)
+            except RuntimeError:
+                return subprocess.CompletedProcess(command, 1)
+            return subprocess.CompletedProcess(command, 0)
+        return run
+
+
+class FlamingoRunTest(GpuRunCase):
     # --- as a Slurm job --------------------------------------------------------
 
     def test_slurm_job_from_submitting_to_collecting(self) -> None:
@@ -100,7 +119,7 @@ class FlamingoRunTest(unittest.TestCase):
         script = (self.run_folder / "slurm_job.sh").read_text()
         for expected in ("#SBATCH --account test-account", "#SBATCH --gres=gpu:1", "export HF_HOME=/rds/user/abc123/",
                          f"#SBATCH --output={self.run_folder.resolve()}/slurm-%j.out",
-                         f"/rds/user/abc123/hpc-work/envs/music-flamingo/bin/python -m music_flamingo run-folder --run {self.run_folder.resolve()}"):
+                         f"/rds/user/abc123/hpc-work/envs/music-flamingo/bin/python -m gpu_runner run-folder --run {self.run_folder.resolve()}"):
             self.assertIn(expected, script)
         self.assertEqual((self.info()["status"], self.info()["job"]["job_id"]), ("JOB_STATE_PENDING", "slurm:4242"))
         self.assertEqual(self.info()["machine_config"]["slurm"]["partition"], "ampere")
@@ -174,18 +193,6 @@ class FlamingoRunTest(unittest.TestCase):
         self.assertFalse(self.registry.exists())
 
     # --- on this computer ------------------------------------------------------
-
-    def run_here(self, answer):
-        """Stands in for starting the runner as its own program."""
-        def run(command, cwd, env, pass_fds):
-            self.assertEqual(command[1:], ["-m", "music_flamingo", "run-folder", "--run", str(self.run_folder.resolve())])
-            self.assertEqual((cwd, env["HF_HOME"]), (REPO, "/models"))
-            try:
-                self.run_model(answer)
-            except RuntimeError:
-                return subprocess.CompletedProcess(command, 1)
-            return subprocess.CompletedProcess(command, 0)
-        return run
 
     def test_running_here_needs_no_collecting(self) -> None:
         self.send(self.local_config, self.run_here(lambda conversation: {**fake_answer(conversation), "peak_gpu_memory_gb": 17.3}))
@@ -360,13 +367,21 @@ class FlamingoRunTest(unittest.TestCase):
         config = ("--machine-config", str(self.slurm_config))
         self.assertIn("Nothing was sent.", run_cli("--model", MODEL, *config))
         self.assertFalse((self.experiment / "runs").exists())
-        for arguments, message in ((("--model", MODEL), "--machine-config is required for the Flamingo models"),
-                                   (("--model", "qwen3.8-omni-flash", *config), "--machine-config is only for the Flamingo models")):
+        for arguments, message in ((("--model", MODEL), "--machine-config is required for models on our own GPU"),
+                                   (("--model", "qwen3.8-omni-flash", *config), "--machine-config is only for models on our own GPU")):
             with self.subTest(message), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as errors:
                 run_cli(*arguments)
             self.assertIn(message, errors.getvalue())
 
     # --- the model itself, replaced by a fake transformers -----------------------
+
+    def test_the_runner_uses_the_code_of_the_models_family(self) -> None:
+        for backend in ("flamingo", "music-flamingo"):  # the second is in records from before 2026-12-24
+            with self.subTest(backend), mock.patch.object(flamingo, "load_model", return_value=("answer", {})) as load:
+                self.assertEqual(gpu_runner.load_model({"backend": backend, "model_name": "example/model", "revision": "abc"}), ("answer", {}))
+                load.assert_called_once_with("example/model", "abc")
+        with self.assertRaisesRegex(ValueError, "no code to run .*'vertex'"):
+            gpu_runner.load_model({"backend": "vertex", "model_name": "example/model", "revision": ""})
 
     def test_the_model_is_pinned_and_gets_no_settings_from_us(self) -> None:
         class Tokens:
@@ -397,7 +412,7 @@ class FlamingoRunTest(unittest.TestCase):
         for key in ("music-flamingo-2601-hf", "audio-flamingo-next-hf"):
             entry = load_model(key)
             with mock.patch.dict(sys.modules, {"torch": torch, "transformers": types.SimpleNamespace(__version__="t", **loaders)}):
-                answer, environment = music_flamingo.load_model(entry.model_name, entry.revision)
+                answer, environment = flamingo.load_model(entry.model_name, entry.revision)
                 for end, reason in ((9, "STOP"), (5, "MAX_TOKENS")):
                     model.generate.return_value = Tokens([1, 2, 7, 8, end])
                     self.assertEqual(answer([]), {"text": "an answer", "input_tokens": 2, "output_tokens": 3, "finish_reason": reason,

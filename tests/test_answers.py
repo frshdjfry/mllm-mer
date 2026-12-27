@@ -25,6 +25,10 @@ REAL_FLAMINGO = [json.loads(line) for line in
 # The same for Audio Flamingo Next, on 2026-12-25.
 REAL_AUDIO_FLAMINGO = [json.loads(line) for line in
                        (REPO / "tests/fixtures/answers_2026-12-25_audio_flamingo_next.jsonl").read_text().splitlines()]
+# Qwen3-Omni on 2026-12-27: three answers of Instruct, then three of Thinking. The songs' IDs are changed, and
+# Thinking's reasoning is replaced, because it names songs and quotes lyrics.
+REAL_QWEN_OPEN = [json.loads(line) for line in
+                  (REPO / "tests/fixtures/answers_2026-12-27_qwen3_omni.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -77,6 +81,16 @@ class RealAnswersTest(unittest.TestCase):
             [20, 10, 10, 20, 10, 50, 30, 0, 10], [70, 60, 30, 40, 20, 10, 50, 10, 30], [70, 60, 40, 60, 50, 50, 40, 30, 20]])
         self.assertTrue(answers[0].raw_answer.startswith("{'wonder': 20"))  # kept as the model wrote it
         self.assertEqual((answers[0].input_tokens, answers[0].output_tokens, answers[0].reasoning_tokens), (1412, 76, None))
+
+    def test_open_qwen_models(self) -> None:
+        answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_QWEN_OPEN]
+        self.assertEqual([(answer.result, answer.repairs) for answer in answers], [("ok", "code_block")] * 3 + [("ok", "none")] * 3)
+        self.assertEqual([answer.values["power"] for answer in answers], [70, 90, 60, 85, 90, 55])
+        self.assertEqual([(answer.output_tokens, answer.reasoning_tokens) for answer in answers],
+                         [(85, 0), (92, 0), (92, 0), (83, 503), (86, 413), (88, 899)])
+        for answer in answers[3:]:
+            self.assertIn("Example reasoning", answer.reasoning)
+            self.assertNotIn("Example reasoning", answer.raw_answer)
 
     def test_audio_flamingo_next_writes_single_quotes_too(self) -> None:
         answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_AUDIO_FLAMINGO]

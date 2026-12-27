@@ -9,7 +9,7 @@ from collect import run_collect_results, run_rebuild_results
 from experiment import build_experiment, describe_experiment
 from experiment_files import DEFAULT_ARTIFACTS_ROOT
 from local_backend import LocalGpuClient, load_machine_config
-from model_config import load_model
+from model_config import load_model, on_own_gpu
 from openai_batch import OpenAIBatchClient
 from results_table import summarise_run
 from run_experiment import (
@@ -29,7 +29,7 @@ from vertex_batch import VertexBatchClient
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen Omni, Flamingo).")
+    parser = argparse.ArgumentParser(description="Run listening experiments with audio language models (Gemini, GPT, Qwen, Flamingo).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     build_requests_parser = subparsers.add_parser(
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: gemini-batch-runs in the audio's bucket)",
     )
     run_parser.add_argument(
-        "--machine-config", help="[Flamingo] YAML saying how to start a job on this computer "
+        "--machine-config", help="[Models on our own GPU: Flamingo, Qwen3-Omni] YAML saying how to start a job on this computer "
         "(copy config/cambridge-hpc.example.yaml)",
     )
     run_parser.add_argument("--send", action="store_true", help="Really send the requests. Without it, nothing is sent")
@@ -132,11 +132,11 @@ def add_shared_args(parser: argparse.ArgumentParser) -> None:
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     try:
         backend = load_model(args.model).backend
-        if args.machine_config and backend != "flamingo":
-            parser.error("--machine-config is only for the Flamingo models; remove it")
-        if backend == "flamingo":
+        if args.machine_config and not on_own_gpu(backend):
+            parser.error("--machine-config is only for models on our own GPU; remove it")
+        if on_own_gpu(backend):
             if not args.machine_config:
-                parser.error("--machine-config is required for the Flamingo models")
+                parser.error("--machine-config is required for models on our own GPU")
             client = LocalGpuClient(load_machine_config(args.machine_config))
         elif backend == "vertex":
             if not args.project:
@@ -164,7 +164,7 @@ def show_and_send(run: PreparedRun, client, args: argparse.Namespace, project: s
         print("\nNothing was sent. Add --send to send it.")
         return
     folder = send_run(run, client, Path(args.registry_path), project=project, location=location)
-    if run.model.backend == "qwen" or (run.model.backend == "flamingo" and client.launcher == "local"):
+    if run.model.backend == "qwen-closed" or (on_own_gpu(run.model.backend) and client.launcher == "local"):
         print(f"\nDone. {summarise_run(folder)}")
     else:
         print(f"\nSent. Run folder: {folder}\nGet the answers later with: python cli.py collect-results")
@@ -179,7 +179,7 @@ def retry_command_line(args: argparse.Namespace) -> None:
             client = VertexBatchClient(project=project, location=location)
         elif backend == "openai":
             client = connect_to(OpenAIBatchClient)
-        elif backend == "qwen":
+        elif backend == "qwen-closed":
             client = connect_to_qwen()
         else:
             client = LocalGpuClient(info["machine_config"])

@@ -4,6 +4,105 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-26 — The paid Qwen API is now the backend `qwen-closed`
+
+**Status:** in the code.
+
+**Decision.** The backend `qwen` is renamed `qwen-closed`. Qwen's open models, which run on our own GPU, are
+`qwen-open`. Records of earlier runs keep the old name, and the code reads both.
+
+**Why.** The two are run in different ways: one through Alibaba's paid API, the other by us. "Qwen" alone no longer says which.
+
+**Also changed.** `collect-results` treated every backend that it did not know as a job on our own GPU. It now names the
+problem and goes on with the other jobs.
+
+## 2026-12-25 — Qwen's open models run with the settings Qwen used in its own tests
+
+**Status:** in the code, and run on three real clips on 2026-12-27. Applies to `Qwen3-Omni-30B-A3B-Instruct` and `Qwen3-Omni-30B-A3B-Thinking`
+(backend `qwen-open`).
+
+**Decision.** We choose no values ourselves.
+
+| | Instruct | Thinking |
+|---|---|---|
+| Random sampling | off (greedy decoding: always the most likely next token) | on |
+| Temperature, top-p, top-k | do nothing without sampling | 0.6, 0.95, 20 |
+| Repetition penalty | none | 1.0, which means none |
+| Longest answer, reasoning included | 1,024 tokens | 32,768 tokens |
+
+**Why: this is what Qwen says it did.** From the model card, section "Setting for Evaluation":
+
+> **Decoding Strategy**: For the Qwen3-Omni series across all evaluation benchmarks, `Instruct` models use greedy
+> decoding during generation without sampling. For `Thinking` models, the decoding parameters should be taken from the
+> `generation_config.json` file in the checkpoint.
+
+**Sources** (read on 2026-12-25 and 26). Links to the models' files and to code are fixed to one version, so they will not
+change. Discussions on GitHub and Hugging Face can:
+- The quote, line 2009 of the card, the same for both models:
+  - Thinking: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/README.md?code=true#L2009
+  - Instruct: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/README.md?code=true#L2009
+- The same for Instruct, confirmed on 2025-10-09 by a collaborator of Qwen's GitHub project, who was asked about it: "Yes, we
+  indeed use greedy decoding during instruction model evaluation."
+  https://github.com/QwenLM/Qwen3-Omni/issues/63#issuecomment-3384529596
+- The values for Thinking: https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/generation_config.json
+- To cite the models: Xu et al. (2025), Qwen3-Omni Technical Report, https://arxiv.org/abs/2509.17765. We found nothing about
+  these settings in the paper, so cite the card for them.
+
+**How the settings reach the model.** They are not part of the prompt, and the model never sees them.
+- `transformers`, the library that runs the model, applies the Flamingo models' settings files by itself. For Qwen3-Omni it
+  does not. If we passed nothing, Thinking would run without sampling and stop at 1,024 tokens, against the quote above.
+- So the runner reads the values from Qwen's file and passes them on. None of them is typed into our code.
+- **One thing is ours:** `do_sample: true` for Thinking. Qwen's file has the three sampling values but not the switch that
+  turns sampling on, and without it they are ignored. Qwen says nowhere that we found that sampling was on in its tests: that
+  is our reading of the values. A user reported the missing switch to Qwen, without a reply so far:
+  https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/discussions/12
+  Qwen's text-only Thinking model has the same three values together with `do_sample: true`, which suggests that the switch
+  was forgotten here:
+  https://huggingface.co/Qwen/Qwen3-30B-A3B-Thinking-2507/blob/144afc2f379b542fdd4e85a1fcd5e1f79112d95d/generation_config.json
+- For Instruct we pass nothing. Its file has settings for speech only (`talker_...`). A separate part of the model, the Thinker,
+  writes the text, so these do not apply to it (paper, Figure 2). The 1,024 comes from `transformers`:
+  https://github.com/huggingface/transformers/blob/aadc005711da266af1f75c33185172af9d9f19bf/src/transformers/models/qwen3_omni_moe/modeling_qwen3_omni_moe.py#L3902
+- The longest answer is only where the program stops. It does not ask the model to write that much.
+
+**Where the reasoning goes.** Thinking writes `<think>`, its reasoning, `</think>`, and then the answer. Only what comes after
+the last `</think>` is read as the answer, as in the model's own chat template. The rest goes into `reasoning`, and its tokens
+into `reasoning_tokens`. If the reasoning never ends, there is no answer: the request is
+flagged `cut_off` if it reached the length limit, and `empty` if the model stopped by itself. Without any `<think>` mark, the
+text counts as an answer, which is then flagged because it is not JSON.
+
+**The part that speaks is left out.** Instruct can also answer in speech. We do not load that part, which saves about 10 GB
+of GPU memory (model card). Thinking was published without it. The text is written
+before the speech and does not depend on it.
+
+**The first run (2026-12-27).** The same three clips and prompt as the two Flamingo models, on one A100 (80 GB) each.
+
+| | Instruct | Thinking |
+|---|---|---|
+| Answers | 3 `ok`, all inside a code block (repair `code_block`) | 3 `ok`, no repair |
+| GPU memory reserved, at most | 65.2 GB | 64.8 GB |
+| Loading the model | 7.6 minutes | 16.6 minutes |
+| Three answers | 1.1 minutes | 4.5 minutes |
+| GPU hours | 0.149 | 0.362 |
+| Tokens: input, answer, reasoning | 2,479, 269, 0 | 2,479, 257, 1,815 |
+
+The two loaded on different computers of the cluster, so the difference in loading time need not come from the models.
+The parser was not changed.
+
+**A warning in Thinking's log is harmless.** `transformers` says that temperature, top-p and top-k "are not valid and may be
+ignored". It says so when it reads Qwen's settings file, which lacks the switch for sampling. We pass the switch afterwards.
+Checked once, on 2026-12-27, with our code and a tiny model with random weights (the script is not in the repository): the same question four times gave four different
+answers with Thinking's settings, and four times the same with Instruct's.
+
+**Limitations to state in write-ups.**
+- Thinking may recognise a song, or believe that it does: in one of the three answers, its reasoning named a title and an
+  artist. We have not checked whether they were right. A rating can then rest on what the model knows, not only on what it hears.
+- The quote is about Qwen's own benchmarks. Its usage examples and demo sample at 0.6, 0.95 and 20 for Instruct too:
+  https://github.com/QwenLM/Qwen3-Omni/blob/e4235853125589c789f06a2dd83e9f4126df5e9d/web_demo.py#L190
+- Without sampling a model can repeat itself without end. A collaborator of Qwen's project suggested sampling to a user with that
+  problem (https://github.com/QwenLM/Qwen3-Omni/issues/4). Such an answer would stop at the limit and be flagged `cut_off`.
+- A difference between the ratings of Instruct and Thinking can come from sampling as well as from reasoning.
+- Thinking's ratings can differ between runs.
+
 ## 2026-12-24 — Audio Flamingo Next is added, and runs like Music Flamingo
 
 **Status:** in the code, and run on three real clips on 2026-12-25.
