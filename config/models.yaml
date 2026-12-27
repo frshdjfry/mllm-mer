@@ -319,7 +319,7 @@ models:
       top_p: 0.95
       top_k: 20
       repetition_penalty: 1.0       # no penalty
-      thinking: always              # it has no other mode and no level to choose
+      thinking: always              # as published. Its chat template has a switch to turn it off, which we do not use
       max_output_tokens: 32768      # reasoning included
       system_prompt: none
     limits:

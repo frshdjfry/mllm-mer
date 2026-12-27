@@ -6,8 +6,11 @@ No GPU, no Slurm and no model: each is replaced by a fake.
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -19,11 +22,15 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 
+import cli  # noqa: E402
 import gpu_runner  # noqa: E402
-import qwen_omni  # noqa: E402
+import local_backend  # noqa: E402
+import results_table  # noqa: E402
+from collect import run_collect_results  # noqa: E402
+from experiment import build_experiment  # noqa: E402
 from model_config import load_model  # noqa: E402
 from run_experiment import describe_run, prepare_retry  # noqa: E402
-from test_run_experiment_flamingo import EXPERIMENT, GpuRunCase  # noqa: E402
+from test_run_experiment_flamingo import EXPERIMENT, NOW, GpuRunCase  # noqa: E402
 
 INSTRUCT = "qwen3-omni-30b-a3b-instruct"
 THINKING = "qwen3-omni-30b-a3b-thinking"
@@ -74,6 +81,38 @@ class ReasoningTest(GpuRunCase):
                 self.assertEqual("will probably answer the same again" in text, warned)
 
 
+class SameAsFlamingoTest(GpuRunCase):
+    """What the shared code does for every model on our own GPU, also for this family."""
+
+    model = THINKING
+
+    def test_a_job_records_its_gpu_hours(self) -> None:
+        self.send(self.slurm_config, mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="1\n")))
+        with mock.patch.object(local_backend.LocalGpuClient, "_sacct_state", return_value="JOB_STATE_FAILED"), \
+                mock.patch.object(local_backend.LocalGpuClient, "_sacct", return_value="3600|gres/gpu=1\n"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            run_collect_results(self.registry, self.root, None, "global")
+        self.assertEqual((self.info()["status"], self.info()["gpu_time"]["gpu_hours"]), ("JOB_STATE_FAILED", 1.0))
+
+    def test_a_retry_that_stopped_is_recognised(self) -> None:
+        stopped = {"retry_of": "a run", "model": {"backend": "qwen-open"}, "status": "JOB_STATE_FAILED"}
+        self.assertTrue(results_table.is_stopped_retry(self.tmp, stopped))
+
+    def test_text_only_is_refused(self) -> None:
+        (self.tmp / "lyrics.csv").write_text("file_id,transcription\nL1,Some words\n")
+        name = build_experiment("lyrics", self.tmp / "prompt.yaml", self.root, transcriptions=self.tmp / "lyrics.csv", now=NOW).name
+        with self.assertRaisesRegex(ValueError, "no text-only experiments yet"):
+            self.prepare(experiment_id=name, audio_folder="")
+
+    def test_the_command_needs_a_machine_config(self) -> None:
+        command = ["cli.py", "run-experiment", "--experiment", EXPERIMENT, "--audio-folder", str(self.audio), "--model", THINKING,
+                   "--artifacts-root", str(self.root), "--registry-path", str(self.registry)]
+        with mock.patch.object(sys, "argv", command), self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            cli.main()
+        self.assertIn("--machine-config is required", errors.getvalue())
+
+
 class ModelTest(unittest.TestCase):
     """The model itself, replaced by a fake transformers."""
 
@@ -90,8 +129,10 @@ class ModelTest(unittest.TestCase):
             return generated(input_ids=input_ids, thinker_max_new_tokens=thinker_max_new_tokens, **others)
 
         defaults = {"do_sample": False, "temperature": 1.0, "top_p": 1.0, "top_k": 50, "num_beams": 1, "repetition_penalty": 1.0, "max_length": 20}
-        config = types.SimpleNamespace(to_dict=lambda: {"max_length": 20, "do_sample": None}, _get_default_generation_params=lambda: defaults)
-        model = types.SimpleNamespace(device="cuda:0", dtype="bf16", generation_config=config, generate=generate,
+        config, whole = (types.SimpleNamespace(to_dict=lambda beams=beams: {"max_length": 20, "do_sample": None, "num_beams": beams},
+                                               _get_default_generation_params=lambda: defaults)
+                         for beams in (None, 9))  # 9: to notice if the settings of the whole model, not the thinker's, are recorded
+        model = types.SimpleNamespace(device="cuda:0", dtype="bf16", generation_config=whole, generate=generate,
                                       thinker=types.SimpleNamespace(generation_config=config))
 
         class Inputs(dict):
@@ -100,8 +141,10 @@ class ModelTest(unittest.TestCase):
 
         processor = mock.MagicMock()
         processor.apply_chat_template.return_value = Inputs()
-        processor.tokenizer.convert_tokens_to_ids.return_value = [THINK, END_THINK]
-        processor.tokenizer.decode.side_effect = lambda tokens, skip_special_tokens: " ".join(str(token) for token in tokens if token != END)
+        numbers = {"<think>": THINK, "</think>": END_THINK}
+        processor.tokenizer.convert_tokens_to_ids.side_effect = lambda names: [numbers[name] for name in names]
+        processor.tokenizer.decode.side_effect = lambda tokens, skip_special_tokens: " ".join(
+            str(token) for token in tokens if token != END or not skip_special_tokens)
         loaders = {name: types.SimpleNamespace(from_pretrained=mock.Mock(return_value=value))
                    for name, value in (("AutoProcessor", processor), ("Qwen3OmniMoeForConditionalGeneration", model))}
         cuda = types.SimpleNamespace(is_available=lambda: False, device_count=lambda: 1, max_memory_reserved=lambda gpu: 70e9)
@@ -125,7 +168,10 @@ class ModelTest(unittest.TestCase):
             with self.subTest(key):
                 answer, record, fakes = self.load(key)
                 fakes.generated.return_value = [types.SimpleNamespace(tolist=lambda: [1, 2, 7, END])]
-                answer([])
+                answer(["the conversation"])
+                asked = fakes.processor.apply_chat_template.call_args
+                self.assertEqual(asked.args, ([["the conversation"]],))
+                self.assertEqual(asked.kwargs, {"tokenize": True, "add_generation_prompt": True, "return_dict": True, "return_tensors": "pt"})
                 self.assertEqual(fakes.generated.call_args.kwargs,
                                  {"input_ids": "ids", "thinker_max_new_tokens": used["max_new_tokens"], **passed})
                 self.assertEqual(record["settings_used"], {**used, "num_beams": 1, "repetition_penalty": 1.0})
@@ -135,7 +181,7 @@ class ModelTest(unittest.TestCase):
                     self.assertEqual(loader.from_pretrained.call_args.kwargs["revision"], entry.revision)
                 self.assertEqual(fakes.hub.hf_hub_download.call_args.kwargs["revision"], entry.revision)
                 loading = fakes.loaders["Qwen3OmniMoeForConditionalGeneration"].from_pretrained.call_args.kwargs
-                self.assertEqual((loading["device_map"], loading["enable_audio_output"]), ("cuda", False))
+                self.assertEqual((loading["device_map"], loading["dtype"], loading["enable_audio_output"]), ("cuda", "auto", False))
                 fakes.inputs.to.assert_called_with("cuda:0", dtype="bf16")
 
     def test_the_entry_in_models_yaml_says_what_the_settings_file_says(self) -> None:
@@ -148,6 +194,7 @@ class ModelTest(unittest.TestCase):
         for tokens, reasoning, text, finish_reason in (
             ([THINK, 5, END_THINK, 7, END], [THINK, 5, END_THINK], "7", "STOP"),
             ([5, END_THINK, 7, END], [5, END_THINK], "7", "STOP"),  # it left out the first mark
+            ([THINK, 5, END_THINK, 6, END_THINK, 7, END], [THINK, 5, END_THINK, 6, END_THINK], "7", "STOP"),  # the last mark counts
             ([THINK, 5, 6], [THINK, 5, 6], "", "MAX_TOKENS"),  # the reasoning never ended
             ([THINK, 5, END_THINK, 7], [THINK, 5, END_THINK], "7", "MAX_TOKENS"),
             ([7, END], [], "7", "STOP"),

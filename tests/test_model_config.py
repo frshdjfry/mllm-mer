@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from model_config import ModelConfig, check_entry, load_model, load_models  # noqa: E402
+from model_config import ModelConfig, check_entry, load_model, load_models, on_own_gpu  # noqa: E402
 
 VALID = {
     "backend": "flamingo", "model_name": "example/model", "revision": "abc123", "tested": False,
@@ -30,6 +30,11 @@ class ModelsFileTest(unittest.TestCase):
             "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
             "audio-flamingo-next-hf", "qwen3-omni-30b-a3b-instruct", "qwen3-omni-30b-a3b-thinking",
         })
+
+    def test_the_models_on_our_own_gpu_are_pinned_to_one_version(self) -> None:
+        for key, model in load_models().items():
+            if on_own_gpu(model.backend):
+                self.assertRegex(model.revision, r"^[0-9a-f]{40}$", key)  # not the name of a branch, which can change
 
     def test_only_the_open_thinking_model_of_qwen_gets_a_setting(self) -> None:
         sent = {key: model.settings_sent for key, model in load_models().items() if model.backend == "qwen-open"}

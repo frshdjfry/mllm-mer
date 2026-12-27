@@ -27,7 +27,7 @@ def load_model(
     from transformers import AutoProcessor, Qwen3OmniMoeForConditionalGeneration
 
     processor = AutoProcessor.from_pretrained(name, revision=revision)
-    # Without the part that speaks, which saves about 10 GB. Only on the GPU: a model that does not fit then
+    # Without the part that speaks: Instruct has one, of about 10 GB. Only on the GPU: a model that does not fit then
     # stops with an error, instead of running very slowly with a part of it outside the GPU.
     model = Qwen3OmniMoeForConditionalGeneration.from_pretrained(
         name, revision=revision, device_map="cuda", dtype="auto", enable_audio_output=False)

@@ -21,7 +21,7 @@ Why things are as they are: `docs/decisions.md`. Every field of the request file
 2. **`run-experiment`** checks everything and shows what one model would receive. It sends
    only with `--send`. Run it once per model; every model gets the same requests.
 3. **`collect-results`** fetches the answers of Gemini, GPT and Slurm runs when they are ready.
-   Qwen answers while the command runs, so there is nothing to collect.
+   Qwen's paid API answers while the command runs, so there is nothing to collect.
 4. **`results.csv`** is made each time answers arrive: one table per experiment, for all models.
 5. **`retry-run`** sends the requests without a usable answer once more, if you want.
 
@@ -122,7 +122,7 @@ answers repeatable; use `trials` to measure how much they vary.
 - **If OpenAI rejects the whole request file,** it says so only after the job was made. `collect-results`
   then shows the reason. No song was processed, so fix the problem and send it again: `run-experiment`, or `retry-run` if it was a retry.
 
-### If a Qwen run stops
+### If a run on Qwen's paid API stops
 
 The answers so far are kept, and the command to continue is printed:
 
@@ -138,7 +138,7 @@ screen, and the run goes on. Five failed requests in a row stop the run, because
 then probably the account or the connection: solve it before you resume. `resume-run` does not
 send the failed requests again; [`retry-run`](#5-send-failed-requests-once-more) does.
 
-Qwen only repeats back the model name we asked for, so it does not prove which version
+The paid API only repeats back the model name we asked for, so it does not prove which version
 answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
 
 ### Models on your own GPU
@@ -155,8 +155,8 @@ Qwen3-Omni Instruct answers directly. Thinking writes its reasoning first, which
 On Cambridge HPC, they took 8 and 17 minutes to load, and then about 20 and 90 seconds per clip. Set `time` in the
 machine config to match: a job that takes longer is stopped.
 
-To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`. Install the packages in
-a new login without it: its older libraries stop `git` from working, and `transformers` is installed with `git`.
+To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`, and unload it before you
+install the packages: its older libraries stop `git` from working, and `transformers` is installed with `git`.
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
@@ -231,10 +231,10 @@ outputs/experiments/<experiment>/
 ├── results.csv              the answers of every run, made from the files below
 └── runs/<model>__<time>/    one folder per run; a retry has its own, marked with retry_of
     ├── run_info.json        model, settings, audio folder, checks, job, dates, count of each label
-    ├── native_requests.jsonl  exactly what was sent (Qwen, GPT: with the audio named, not included)
+    ├── native_requests.jsonl  exactly what was sent (Qwen's paid API, GPT: with the audio named, not included)
     ├── upload_ids.json      GPT only: the ID that OpenAI gave each song
     ├── raw_output.jsonl     the answers as returned
-    ├── rejected_requests.jsonl  Qwen only, if any failed: the requests that got an error instead
+    ├── rejected_requests.jsonl  Qwen's paid API only, if any failed: the requests that got an error instead
     └── machine_info.json    models on your own GPU only: GPU, software and the settings used
 outputs/registry/experiments_registry.csv    every job sent
 ```

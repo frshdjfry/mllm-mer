@@ -148,7 +148,7 @@ outputs/
 │           │   ├── machine_info.json               our own GPU only: GPU and software used
 │           │   ├── native_requests.jsonl
 │           │   ├── raw_output.jsonl
-│           │   └── rejected_requests.jsonl         Qwen only, if any: requests that got an error
+│           │   └── rejected_requests.jsonl         Qwen's paid API only, if any: requests that got an error
 │           └── <another model_key>__20261219T0900/
 └── registry/                                       job list
 ```

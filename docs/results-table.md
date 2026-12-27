@@ -1,6 +1,6 @@
 # The results table (`results.csv`)
 
-The table is made each time answers arrive: at the end of a Qwen run, and by `collect-results`.
+The table is made each time answers arrive: at the end of a run on Qwen's paid API, and by `collect-results`.
 `python cli.py rebuild-results --experiment <experiment>` makes it again.
 
 Why the rules are as they are: `docs/decisions.md`, 2026-12-20.
@@ -23,7 +23,7 @@ Each row has one label: the first in this list that fits.
 | `result` | Meaning |
 |---|---|
 | `missing` | Nothing came back for this request, e.g. because the job expired. |
-| `refused` | The vendor blocked it because of its content, or GPT declined to answer. Also a Qwen "Error code: 400" that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
+| `refused` | The vendor blocked it because of its content, or GPT declined to answer. Also an "Error code: 400" of Qwen's paid API that gives no reason, if other requests in the same run were answered; `note` then says that no reason was given. |
 | `error` | The vendor reported any other error, or the answer broke off on the way. Also GPT's `invalid_prompt`, which can be a block or a mistake in the request: read `note`. |
 | `ok` | The answer has every field listed in the prompt file, each of the type given there. |
 | `cut_off` | The model reached its length limit, and the answer is not `ok`. |
@@ -93,7 +93,7 @@ model we run now really answered like that.
 | Column | Meaning |
 |---|---|
 | `model` | The model's name in `config/models.yaml`. |
-| `model_served` | The model name the vendor reported. Qwen only repeats the name we asked for. |
+| `model_served` | The model name the vendor reported. Qwen's paid API only repeats the name we asked for. |
 | `thinking` | The documented default thinking setting. We never send one. |
 | `submitted_at` | When the run was sent (UTC). |
 

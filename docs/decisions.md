@@ -53,7 +53,8 @@ change. Discussions on GitHub and Hugging Face can:
   does not. If we passed nothing, Thinking would run without sampling and stop at 1,024 tokens, against the quote above.
 - So the runner reads the values from Qwen's file and passes them on. None of them is typed into our code.
 - **One thing is ours:** `do_sample: true` for Thinking. Qwen's file has the three sampling values but not the switch that
-  turns sampling on, and without it they are ignored. Reported to Qwen by a user, without a reply so far:
+  turns sampling on, and without it they are ignored. Qwen says nowhere that we found that sampling was on in its tests: that
+  is our reading of the values. A user reported the missing switch to Qwen, without a reply so far:
   https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/discussions/12
   Qwen's text-only Thinking model has the same three values together with `do_sample: true`, which suggests that the switch
   was forgotten here:
@@ -65,10 +66,13 @@ change. Discussions on GitHub and Hugging Face can:
 
 **Where the reasoning goes.** Thinking writes `<think>`, its reasoning, `</think>`, and then the answer. Only what comes after
 the last `</think>` is read as the answer, as in the model's own chat template. The rest goes into `reasoning`, and its tokens
-into `reasoning_tokens`. If the reasoning never ends, there is no answer, and the request is flagged `cut_off`.
+into `reasoning_tokens`. If the reasoning never ends, there is no answer: the request is
+flagged `cut_off` if it reached the length limit, and `empty` if the model stopped by itself. Without any `<think>` mark, the
+text counts as an answer, which is then flagged because it is not JSON.
 
-**The part that speaks is left out.** Qwen3-Omni can also answer in speech. We do not load that part, which saves about 10 GB
-of GPU memory (model card). The text is written before it and does not depend on it.
+**The part that speaks is left out.** Instruct can also answer in speech. We do not load that part, which saves about 10 GB
+of GPU memory (model card). Thinking was published without it. The text is written
+before the speech and does not depend on it.
 
 **The first run (2026-12-27).** The same three clips and prompt as the two Flamingo models, on one A100 (80 GB) each.
 
@@ -86,7 +90,7 @@ The parser was not changed.
 
 **A warning in Thinking's log is harmless.** `transformers` says that temperature, top-p and top-k "are not valid and may be
 ignored". It says so when it reads Qwen's settings file, which lacks the switch for sampling. We pass the switch afterwards.
-Checked on 2026-12-27 with our code and a tiny model with random weights: the same question four times gave four different
+Checked once, on 2026-12-27, with our code and a tiny model with random weights (the script is not in the repository): the same question four times gave four different
 answers with Thinking's settings, and four times the same with Instruct's.
 
 **Limitations to state in write-ups.**
