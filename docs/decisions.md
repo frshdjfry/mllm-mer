@@ -4,10 +4,35 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-28 — MOSS-Music: the first run
+
+**Status:** run on a GPU. Nothing in the settings or the parser was changed after it.
+
+The same three clips and prompt as the four other open models, on one A100 (80 GB) each.
+
+| | Instruct | Thinking |
+|---|---|---|
+| Answers | 3 `ok`, no repair | 3 `ok`, no repair |
+| GPU memory reserved, at most | 19.7 GB | 19.7 GB |
+| Loading the model | 4.0 minutes | 0.9 minutes |
+| Three answers | 38 seconds | 41 seconds |
+| GPU hours | 0.086 | 0.028 |
+| Tokens: input, answer, reasoning | 2,569, 222, 0 | 2,569, 214, 872 |
+
+No answer was cut off, repeated itself or was not JSON, so by the rule fixed before the run, sampling stays off.
+
+**Seen in Thinking's answers, and noted for write-ups.** Three songs say nothing about how good a model is.
+- For one of the three clips it did not reason at all, and gave 0 for all nine emotions. The answer counts as `ok`,
+  because every field is there.
+- In one answer, the reasoning settled on 90 for one emotion and the answer says 100. So the reasoning is not a
+  reliable account of the numbers.
+- In the same answer, the reasoning named a title and an artist. We have not checked them. As for Qwen3-Omni, a rating
+  can then rest on what the model knows, not only on what it hears.
+
 ## 2026-12-28 — MOSS-Music: what running it on Cambridge HPC needed
 
 **Status:** checked on the login node with our code, the real library, processor and three clips, and a tiny model with
-random weights (the script is not in the repository). Not yet run on a GPU. It adds to the entry below.
+random weights (the script is not in the repository). It adds to the entry below. The first run on a GPU is the entry above.
 
 **The environment.** The makers' own words:
 https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/README.md?plain=1#L302
@@ -42,12 +67,13 @@ no sampling, temperature 1.0, top-p 1.0, top-k 50, one beam, no repetition penal
 
 ## 2026-12-28 — MOSS-Music: what its makers say about settings, word for word, and what we use
 
-**Status:** decided before any run; nothing is built yet. The user decided on the two models and on no random sampling
+**Status:** decided before any run. In the code since 2026-12-28. The user decided on the two models and on no random sampling
 (2026-12-28). The rest of the table is part of the plan that the user agreed to.
 
 **Models.** `OpenMOSS-Team/MOSS-Music-8B-Instruct` at `bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a`, and
-`OpenMOSS-Team/MOSS-Music-8B-Thinking` at `bd5c62b632c9b0f2ef36717ead22f8041c36a8c6`. Apache 2.0, 18.1 GB each. Apart from the
-weights, their model files and cards are the same, so every quote from the card below holds for both.
+`OpenMOSS-Team/MOSS-Music-8B-Thinking` at `bd5c62b632c9b0f2ef36717ead22f8041c36a8c6`. Apache 2.0, 18.1 GB each. Their cards, code and settings
+files are the same, so every quote from the card below holds for both. (Corrected on 2026-12-28: not every file is. Thinking
+also has a `tokenizer.json`, which is not used, and its `vocab.json` is written differently, with the same content.)
 
 | | We use | Where it comes from |
 |---|---|---|

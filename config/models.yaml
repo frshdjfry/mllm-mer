@@ -336,7 +336,7 @@ models:
     backend: moss                   # the makers' own code, from GitHub (moss_music.py names the commit)
     model_name: OpenMOSS-Team/MOSS-Music-8B-Instruct
     revision: bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a
-    tested: false
+    tested: true
     settings_sent:
       max_new_tokens: 1024          # from the makers' examples; transformers would stop after 20 tokens
     thoughts_returned: "no"         # it answers directly
@@ -365,7 +365,7 @@ models:
     backend: moss                   # the makers' own code, from GitHub (moss_music.py names the commit)
     model_name: OpenMOSS-Team/MOSS-Music-8B-Thinking
     revision: bd5c62b632c9b0f2ef36717ead22f8041c36a8c6
-    tested: false
+    tested: true
     settings_sent:
       max_new_tokens: 2048          # from the makers' examples; transformers would stop after 20 tokens
     thoughts_returned: "yes"        # it writes its reasoning before the answer
