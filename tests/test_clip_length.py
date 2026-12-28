@@ -37,10 +37,10 @@ class ClipLengthTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, rf"1 of 2 clips are longer than {key} accepts \({limit} s\):\n  b.wav"):
                     check_lengths(lines(a=30, b=limit + 0.001), model)
 
-    def test_twenty_one_minutes_is_too_long_for_music_flamingo_and_gpt_only(self) -> None:
+    def test_who_refuses_a_song_of_twenty_one_minutes(self) -> None:
         song = lines(a=21 * 60)
         for key, model in load_models().items():
-            if key in ("music-flamingo-2601-hf", "gpt-6.3-astra"):
+            if key in ("music-flamingo-2601-hf", "gpt-6.3-astra", "moss-music-8b-instruct", "moss-music-8b-thinking"):
                 with self.assertRaises(ValueError):
                     check_lengths(song, model)
             else:

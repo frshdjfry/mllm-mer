@@ -28,7 +28,9 @@ GPT_AUDIO_TYPES = {"audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"}
 # Qwen's name for each audio type.
 QWEN_AUDIO_FORMATS = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/flac": "flac", "audio/ogg": "ogg"}
 # The text with which each family's template marks where the audio goes.
-AUDIO_MARKS = {"flamingo": ["<sound>"], "qwen-open": ["<|audio_start|>", "<|audio_pad|>", "<|audio_end|>"]}
+AUDIO_MARKS = {"flamingo": ["<sound>"], "qwen-open": ["<|audio_start|>", "<|audio_pad|>", "<|audio_end|>"],
+               # MOSS-Music's code writes the first three, and uses the numbers that its tokenizer calls by the last three.
+               "moss": ["<|audio_bos|>", "<|AUDIO|>", "<|audio_eos|>", "<|system|>", "<|vision_pad|>", "<|user|>"]}
 
 
 def format_request(

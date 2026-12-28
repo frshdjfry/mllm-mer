@@ -117,6 +117,24 @@ class FormatterTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, re.escape(mark)):
                 format_request(self.line, load_model("qwen3-omni-30b-a3b-thinking"), "/data/example")
 
+    def test_moss_is_given_the_same_as_flamingo(self) -> None:
+        for line in request_lines():
+            for name in ("instruct", "thinking"):
+                moss = load_model(f"moss-music-8b-{name}")
+                with self.subTest(name):
+                    if audio_comes_last(line):  # refused, as for the Flamingo models: MOSS always hears the song first
+                        with self.assertRaisesRegex(ValueError, "audio_position: before"):
+                            format_request(line, moss, "/data/example")
+                    else:
+                        self.assertEqual(format_request(line, moss, "/data/example"),
+                                         format_request(line, load_model("music-flamingo-2601-hf"), "/data/example"))
+
+    def test_moss_refuses_its_own_audio_marks_in_the_text(self) -> None:
+        for mark in ("<|audio_bos|>", "<|AUDIO|>", "<|audio_eos|>", "<|system|>", "<|vision_pad|>", "<|user|>"):
+            self.line["parts"][1]["text"] = f"Rate this {mark}."
+            with self.assertRaisesRegex(ValueError, re.escape(mark)):
+                format_request(self.line, load_model("moss-music-8b-thinking"), "/data/example")
+
     def test_gemini_needs_a_cloud_storage_folder(self) -> None:
         with self.assertRaisesRegex(ValueError, "Cloud Storage"):
             format_request(self.line, load_model("gemini-4-neon"), "/data/example")

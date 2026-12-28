@@ -109,7 +109,7 @@ model we run now really answered like that.
 | one column per field in the prompt file, e.g. `wonder` | The value as the model gave it. Empty if the answer does not have it. |
 | `extra_fields` | Fields the prompt file does not list, as JSON. A field with the name of one of our own columns also goes here. |
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
-| `reasoning` | Qwen: its reasoning (of the open models, only Qwen3-Omni Thinking has any). Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
+| `reasoning` | Qwen and MOSS-Music: their reasoning (of the open models, only the two called Thinking have any, and MOSS-Music's not for every song). Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
 **Field names** must be exactly those of the prompt file. Any other name, such as `joyful activation` for
 `joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.

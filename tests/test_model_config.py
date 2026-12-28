@@ -29,6 +29,7 @@ class ModelsFileTest(unittest.TestCase):
             "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite", "gpt-6.3-astra",
             "qwen3.5-omni-plus-2026-03-15", "qwen3.8-omni-flash", "music-flamingo-2601-hf",
             "audio-flamingo-next-hf", "qwen3-omni-30b-a3b-instruct", "qwen3-omni-30b-a3b-thinking",
+            "moss-music-8b-instruct", "moss-music-8b-thinking",
         })
 
     def test_the_models_on_our_own_gpu_are_pinned_to_one_version(self) -> None:

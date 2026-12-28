@@ -4,7 +4,7 @@
 
 It reads the requests and the model from the run folder, and writes the answers there in
 the same shape as a Gemini batch output. What differs between models, loading one and asking
-it, is in a file for each family: flamingo.py and qwen_omni.py.
+it, is in a file for each family: flamingo.py, qwen_omni.py and moss_music.py.
 
 The launcher (local_backend.py) normally starts this, directly or as a Slurm job.
 """
@@ -125,7 +125,25 @@ def load_model(model: dict[str, Any]) -> tuple[Callable[[list[dict[str, Any]]], 
         import qwen_omni
 
         return qwen_omni.load_model(model["model_name"], model["revision"], model["settings_sent"])
+    if backend == "moss":
+        import moss_music
+
+        return moss_music.load_model(model["model_name"], model["revision"], model["settings_sent"])
     raise ValueError(f"There is no code to run a model of the backend {model['backend']!r} on a GPU.")
+
+
+def split_reasoning(tokens: list[int], think_start: int, think_end: int) -> tuple[list[int], list[int]]:
+    """The tokens of the reasoning, with its <think> marks, and those of the answer.
+
+    The answer starts after the last </think>, as in the model's own chat template.
+    Reasoning that never ended is not an answer.
+    """
+    if think_end in tokens:
+        end = len(tokens) - tokens[::-1].index(think_end)
+        return tokens[:end], tokens[end:]
+    if think_start in tokens:
+        return tokens, []
+    return [], tokens
 
 
 def describe_software(model: Any, settings: Any, passed: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -161,8 +179,13 @@ def settings_used(settings: Any, passed: dict[str, Any] | None = None) -> dict[s
     With do_sample false the model always takes the most likely next token, and temperature, top_p and top_k do nothing.
     """
     own = {name: value for name, value in settings.to_dict().items() if value is not None}
-    # The same function that generate() uses. Its name starts with _, so check it when the pinned transformers changes.
-    used = {**settings._get_default_generation_params(), **own, **(passed or {})}
+    # The same function that generate() uses. Its name starts with _, so check it when a pinned transformers changes.
+    # transformers 4 (MOSS-Music's) has no such function: there a new, empty settings object holds the values filled in.
+    if hasattr(settings, "_get_default_generation_params"):
+        defaults = settings._get_default_generation_params()
+    else:
+        defaults = {name: value for name, value in type(settings)().to_dict().items() if value is not None}
+    used = {**defaults, **own, **(passed or {})}
     return {name: used[name] for name in (
         "do_sample", "temperature", "top_p", "top_k", "num_beams", "repetition_penalty", "max_new_tokens")}
 

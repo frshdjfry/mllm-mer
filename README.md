@@ -11,6 +11,7 @@ to every model:
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo, Audio Flamingo Next | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf`, `audio-flamingo-next-hf` |
 | Qwen3-Omni, Qwen's open models | the same | `qwen3-omni-30b-a3b-instruct`, `qwen3-omni-30b-a3b-thinking` |
+| MOSS-Music, the OpenMOSS team's open models | the same | `moss-music-8b-instruct`, `moss-music-8b-thinking` |
 
 Why things are as they are: `docs/decisions.md`. Every field of the request file:
 `docs/request-schema.md`. Every label and column of the results table: `docs/results-table.md`.
@@ -49,7 +50,7 @@ sets `OPENAI_API_KEY`, that one is used instead.
 **Qwen Omni.** Copy `.env.example` to `.env` (gitignored) and fill in `DASHSCOPE_API_KEY` and
 `QWEN_BASE_URL`. Singapore and Beijing have different keys and addresses.
 
-**Flamingo and Qwen3-Omni.** See [below](#models-on-your-own-gpu).
+**Flamingo, Qwen3-Omni and MOSS-Music.** See [below](#models-on-your-own-gpu).
 
 ## 1. Build an experiment
 
@@ -98,15 +99,17 @@ This checks and shows, and sends nothing. Add `--send` to send it. `--audio-fold
 | Gemini | `gs://bucket/folder`, a copy of the folder the experiment was built from | The original folder, on the same computer: the bucket's files are checked against it. Without audio: `--batch-folder gs://...` |
 | GPT | a local folder; wav, mp3, m4a or ogg, each file up to 100 MB | |
 | Qwen Omni | a local folder; each file under 10 MB once encoded | |
-| Flamingo, Qwen3-Omni | a local folder on the computer with the GPU | `--machine-config` |
+| Flamingo, Qwen3-Omni, MOSS-Music | a local folder on the computer with the GPU | `--machine-config` |
 
 **A clip longer than the model accepts** stops the run, and the clips are named: 20 minutes
 for Music Flamingo and GPT, 30 minutes for Audio Flamingo Next, 40 minutes
-for Qwen3-Omni, 3 hours for Qwen Omni, 8.4 hours for Gemini.
+for Qwen3-Omni, 10 minutes for MOSS-Music (its makers name no limit: see `config/models.yaml`), 3 hours for Qwen Omni, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
-defaults, listed with their sources in `config/models.yaml`. One exception changes how a model answers: we turn random
-sampling on for Qwen3-Omni Thinking, because Qwen's settings file has the values for it but not the switch
+defaults, listed with their sources in `config/models.yaml`. Three exceptions change how a model answers. MOSS-Music is
+given a longest answer (1,024 tokens for Instruct, 2,048 for Thinking), without which it would stop after 20. It also gets time
+markers, the number of seconds after every 2 seconds of audio: it was trained with them, but its makers' code leaves them off
+unless asked (`docs/decisions.md`, 2026-12-28). And we turn random sampling on for Qwen3-Omni Thinking, because Qwen's settings file has the values for it but not the switch
 (`docs/decisions.md`, 2026-12-25). The others do not: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
 the answers for later use and not to cache the requests, which would cost extra. There is no seed option, because seeds did not make
 answers repeatable; use `trials` to measure how much they vary.
@@ -145,25 +148,37 @@ answered. Use names with a date where they exist; `qwen3.8-omni-flash` has none.
 
 These need a GPU, and a pinned Python environment for each family on that computer:
 
-| | Flamingo (Music Flamingo, Audio Flamingo Next) | Qwen3-Omni (Instruct, Thinking) |
-|---|---|---|
-| Environment | `requirements-music-flamingo.txt` | `requirements-qwen-omni.txt` |
-| GPU memory | 17.3 GB at most, for three clips of 22 to 68 seconds; longer songs have not been tried | 65.2 GB (Instruct) and 64.8 GB (Thinking) at most, for the same three clips |
-| Licence | NVIDIA OneWay Noncommercial: non-commercial research only | Apache 2.0 |
+| | Flamingo (Music Flamingo, Audio Flamingo Next) | Qwen3-Omni (Instruct, Thinking) | MOSS-Music (Instruct, Thinking) |
+|---|---|---|---|
+| Environment | `requirements-music-flamingo.txt` | `requirements-qwen-omni.txt` | `requirements-moss-music.txt`, and the makers' code (below) |
+| GPU memory | 17.3 GB at most, for three clips of 22 to 68 seconds; longer songs have not been tried | 65.2 GB (Instruct) and 64.8 GB (Thinking) at most, for the same three clips | 19.7 GB at most, for the same three clips |
+| Licence | NVIDIA OneWay Noncommercial: non-commercial research only | Apache 2.0 | weights Apache 2.0; the code on GitHub has no licence file |
 
 Qwen3-Omni Instruct answers directly. Thinking writes its reasoning first, which goes into the column `reasoning`.
 On Cambridge HPC, they took 8 and 17 minutes to load, and then about 20 and 90 seconds per clip. Set `time` in the
 machine config to match: a job that takes longer is stopped.
 
-To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`, and unload it before you
-install the packages: its older libraries stop `git` from working, and `transformers` is installed with `git`.
+**MOSS-Music needs its makers' own code,** which is not in this repository. On the computer with the GPU, outside this folder:
+
+```bash
+git clone https://github.com/OpenMOSS/MOSS-Music.git
+git -C MOSS-Music checkout fb6f00169c3b6d469c8c22720df949e047aad1e5
+```
+
+Then, in the machine config's `setup` lines, set `MOSS_MUSIC_CODE` to that folder and let it find FFmpeg (both lines
+are in `config/cambridge-hpc.example.yaml`). The job stops if the code is at another commit or has changed files.
+On Cambridge HPC, Instruct and Thinking took 4 and 1 minutes to load, and about 13 seconds per clip.
+
+To make the environment on Cambridge HPC for Flamingo or Qwen3-Omni, load the module `miniconda/3` only for `conda create`, and
+unload it before you install the packages: its older libraries stop `git` from working, and `transformers` is installed with
+`git`. For MOSS-Music, that module is too old: follow the steps at the top of `requirements-moss-music.txt`.
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
 submits a Slurm job, `launcher: local` runs straight away. Run `collect-results` on the
 cluster, where `sacct` can see the job.
 
-The chat template of each Flamingo model adds a system prompt of its own (quoted in `config/models.yaml`). Qwen3-Omni's adds none.
+The chat template of each Flamingo model adds a system prompt of its own (quoted in `config/models.yaml`). Qwen3-Omni's adds none. MOSS-Music's makers' code adds "You are a helpful assistant."
 
 ## 3. Collect the answers
 
@@ -219,7 +234,7 @@ them once more, with the same audio, prompt and settings. For Gemini, GPT and Sl
   `--not-received <run>`. If it is, no command collects its answers yet.
 - **A retry on your own GPU that stopped part-way** keeps its answers. Use `retry-run` on the first
   run again for the others.
-- **The Flamingo models and Qwen3-Omni Instruct** do not answer at random by default, so they will probably answer the same.
+- **The Flamingo models, Qwen3-Omni Instruct and MOSS-Music** do not answer at random by default, so they will probably answer the same.
 
 ## What is saved
 
@@ -250,7 +265,7 @@ outputs/registry/experiments_registry.csv    every job sent
 | `config/models.yaml`, `model_config.py` | The models and their documented defaults; reads and checks them |
 | `formatters.py` | Turn a request into each model's own format |
 | `run_experiment.py` | Check, send, resume, retry and record a run |
-| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `gpu_runner.py`, `flamingo.py`, `qwen_omni.py` | Talk to each model |
+| `vertex_batch.py`, `openai_batch.py`, `qwen_api.py`, `local_backend.py`, `gpu_runner.py`, `flamingo.py`, `qwen_omni.py`, `moss_music.py` | Talk to each model |
 | `collect.py`, `registry.py` | Fetch answers, list the jobs |
 | `answers.py`, `results_table.py` | Read and label each answer; make `results.csv` |
 | `experiment_files.py`, `schemas.py` | The files of an experiment, and their columns |

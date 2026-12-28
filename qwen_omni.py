@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from gpu_runner import describe_software, peak_gpu_memory_gb
+from gpu_runner import describe_software, peak_gpu_memory_gb, split_reasoning
 
 
 def load_model(
@@ -65,17 +65,3 @@ def text_settings(path: Path) -> dict[str, Any]:
     """What the model's generation_config.json says about text. Its talker_ settings are about speech."""
     settings = json.loads(path.read_text(encoding="utf-8"))
     return {name: value for name, value in settings.items() if not name.startswith("talker_")}
-
-
-def split_reasoning(tokens: list[int], think_start: int, think_end: int) -> tuple[list[int], list[int]]:
-    """The tokens of the reasoning, with its <think> marks, and those of the answer.
-
-    The answer starts after the last </think>, as in the model's own chat template.
-    Reasoning that never ended is not an answer.
-    """
-    if think_end in tokens:
-        end = len(tokens) - tokens[::-1].index(think_end)
-        return tokens[:end], tokens[end:]
-    if think_start in tokens:
-        return tokens, []
-    return [], tokens

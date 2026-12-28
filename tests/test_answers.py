@@ -29,6 +29,10 @@ REAL_AUDIO_FLAMINGO = [json.loads(line) for line in
 # Thinking's reasoning is replaced, because it names songs and quotes lyrics.
 REAL_QWEN_OPEN = [json.loads(line) for line in
                   (REPO / "tests/fixtures/answers_2026-12-27_qwen3_omni.jsonl").read_text().splitlines()]
+# MOSS-Music on 2026-12-28: three answers of Instruct, then three of Thinking, which did not reason about the second
+# song. The songs' IDs are changed, and the reasoning is replaced, because it can name songs.
+REAL_MOSS = [json.loads(line) for line in
+             (REPO / "tests/fixtures/answers_2026-12-28_moss_music.jsonl").read_text().splitlines()]
 GEMS = ["wonder", "transcendence", "tenderness", "peacefulness", "nostalgia", "joyful_activation", "power", "sadness", "tension"]
 JOY = {"joy": "number"}
 
@@ -90,6 +94,16 @@ class RealAnswersTest(unittest.TestCase):
                          [(85, 0), (92, 0), (92, 0), (83, 503), (86, 413), (88, 899)])
         for answer in answers[3:]:
             self.assertIn("Example reasoning", answer.reasoning)
+            self.assertNotIn("Example reasoning", answer.raw_answer)
+
+    def test_moss_music(self) -> None:
+        answers = [read_answer(real, dict.fromkeys(GEMS, "number")) for real in REAL_MOSS]
+        self.assertEqual([(a.result, a.repairs, a.note, a.finish_reason) for a in answers], [("ok", "none", "", "STOP")] * 6)
+        self.assertEqual([a.values["joyful_activation"] for a in answers], [100, 10, 10, 100, 0, 100])
+        self.assertEqual([(a.output_tokens, a.reasoning_tokens) for a in answers],
+                         [(72, 0), (76, 0), (74, 0), (74, 513), (68, 0), (72, 359)])
+        self.assertEqual([bool(a.reasoning) for a in answers], [False] * 3 + [True, False, True])
+        for answer in answers:
             self.assertNotIn("Example reasoning", answer.raw_answer)
 
     def test_audio_flamingo_next_writes_single_quotes_too(self) -> None:
