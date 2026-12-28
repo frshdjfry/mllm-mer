@@ -4,6 +4,42 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-28 — MOSS-Music: what running it on Cambridge HPC needed
+
+**Status:** checked on the login node with our code, the real library, processor and three clips, and a tiny model with
+random weights (the script is not in the repository). Not yet run on a GPU. It adds to the entry below.
+
+**The environment.** The makers' own words:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/README.md?plain=1#L302
+> We recommend Python 3.12 with a clean Conda environment.
+
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/README.md?plain=1#L311-L315
+```
+conda create -n moss-music python=3.12 -y
+conda install -c conda-forge "ffmpeg=7" -y
+pip install --extra-index-url https://download.pytorch.org/whl/cu128 -e ".[torch-runtime]"
+```
+(lines 311, 314 and 315 of the file)
+
+We use Python 3.12 and FFmpeg 7 (7.1.1). Every installed version is in `requirements-moss-music.txt`.
+
+**One departure: `torchcodec`, which reads the songs, is the CPU version** (user, 2026-12-28). The makers' command gives the
+GPU version. It did not load on HPC: it needs a newer NVIDIA image library than the one we found there. The library's
+documentation, https://github.com/pytorch/torchcodec/blob/v0.9.1/README.md :
+> Note that without passing in the `--index-url` parameter, `pip` installs
+> the CPU-only version of TorchCodec.
+
+We found no statement in it, or in the makers' README, that the two versions read audio differently. We could not compare
+them. Instead, for the three test clips, the samples read with the CPU version were identical to those of FFmpeg itself.
+The model still runs on the GPU.
+
+**Checked.** A clip of 68 seconds takes 850 audio tokens, and 64 more input tokens with time markers. `transformers`
+4.57.1 has no function that tells what it fills in, so the record of settings reads them from an empty settings object:
+no sampling, temperature 1.0, top-p 1.0, top-k 50, one beam, no repetition penalty, and 20 tokens unless we say more.
+
+**Three more words are refused in a prompt.** The makers' code marks the audio with the numbers that its tokenizer calls
+`<|system|>`, `<|vision_pad|>` and `<|user|>`, so a text holding them would be read as audio.
+
 ## 2026-12-28 — MOSS-Music: what its makers say about settings, word for word, and what we use
 
 **Status:** decided before any run; nothing is built yet. The user decided on the two models and on no random sampling

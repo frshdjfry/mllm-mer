@@ -126,7 +126,7 @@ class FormatterTest(unittest.TestCase):
                 self.assertEqual(format_request(line, load_model(f"moss-music-8b-{name}"), "/data/example"), flamingo)
 
     def test_moss_refuses_its_own_audio_marks_in_the_text(self) -> None:
-        for mark in ("<|audio_bos|>", "<|AUDIO|>", "<|audio_eos|>"):
+        for mark in ("<|audio_bos|>", "<|AUDIO|>", "<|audio_eos|>", "<|system|>", "<|vision_pad|>", "<|user|>"):
             self.line["parts"][1]["text"] = f"Rate this {mark}."
             with self.assertRaisesRegex(ValueError, re.escape(mark)):
                 format_request(self.line, load_model("moss-music-8b-thinking"), "/data/example")

@@ -27,3 +27,4 @@ slurm:
     module load rhel8/default-amp
     # MOSS-Music only: the folder with the makers' code (moss_music.py names the commit).
     # export MOSS_MUSIC_CODE=/rds/user/<CRSID>/hpc-work/MOSS-Music
+    # export LD_LIBRARY_PATH=/rds/user/<CRSID>/hpc-work/envs/moss-music/lib:$LD_LIBRARY_PATH   # FFmpeg
