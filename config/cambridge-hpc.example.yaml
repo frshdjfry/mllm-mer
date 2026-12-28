@@ -25,3 +25,5 @@ slurm:
     . /etc/profile.d/modules.sh
     module purge
     module load rhel8/default-amp
+    # MOSS-Music only: the folder with the makers' code (moss_music.py names the commit).
+    # export MOSS_MUSIC_CODE=/rds/user/<CRSID>/hpc-work/MOSS-Music

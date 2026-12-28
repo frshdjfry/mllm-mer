@@ -5,7 +5,7 @@
 #
 # Fields
 #   backend              which API or runner calls it: vertex, openai, qwen-closed (Alibaba's paid API),
-#                        or on our own GPU: flamingo or qwen-open
+#                        or on our own GPU: flamingo, qwen-open or moss
 #   model_name           the exact name sent to the vendor; a dated snapshot where one exists
 #   revision             open-weight models only: the pinned Hugging Face commit
 #   tested               true once this project has had real answers from it through its API or runner
@@ -331,3 +331,61 @@ models:
       - https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/blob/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b/chat_template.json
       - https://arxiv.org/html/2509.17765
     checked: 2026-12-26
+
+  moss-music-8b-instruct:
+    backend: moss                   # the makers' own code, from GitHub (moss_music.py names the commit)
+    model_name: OpenMOSS-Team/MOSS-Music-8B-Instruct
+    revision: bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a
+    tested: false
+    settings_sent:
+      max_new_tokens: 1024          # from the makers' examples; transformers would stop after 20 tokens
+    thoughts_returned: "no"         # it answers directly
+    documented_defaults:
+      temperature: none             # no random sampling, as in the makers' usage guide, so none of these three apply.
+      top_p: none                   # Their demos do sample (docs/decisions.md, 2026-12-28)
+      top_k: none
+      repetition_penalty: 1.0       # no penalty: its settings file sets none
+      thinking: none
+      max_output_tokens: 1024       # what we send; its settings file sets none
+      system_prompt: You are a helpful assistant.   # added by the makers' code
+    limits:
+      max_audio_seconds: 600        # not from the makers of MOSS-Music, who name none: a collaborator recommends up to
+                                    # 10 minutes for MOSS-Audio, on which it is built
+      audio_first_only: true        # their processor always puts the audio before the text
+    price: none                     # our own GPU
+    sources:
+      - https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/README.md
+      - https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/generation_config.json
+      - https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py
+      - https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/moss_music_usage_guide.md
+      - https://github.com/OpenMOSS/MOSS-Audio/issues/21   # the 10 minutes
+    checked: 2026-12-28
+
+  moss-music-8b-thinking:
+    backend: moss                   # the makers' own code, from GitHub (moss_music.py names the commit)
+    model_name: OpenMOSS-Team/MOSS-Music-8B-Thinking
+    revision: bd5c62b632c9b0f2ef36717ead22f8041c36a8c6
+    tested: false
+    settings_sent:
+      max_new_tokens: 2048          # from the makers' examples; transformers would stop after 20 tokens
+    thoughts_returned: "yes"        # it writes its reasoning before the answer
+    documented_defaults:
+      temperature: none             # no random sampling, as in the makers' usage guide, so none of these three apply.
+      top_p: none                   # Their demos do sample (docs/decisions.md, 2026-12-28)
+      top_k: none
+      repetition_penalty: 1.0       # no penalty: its settings file sets none
+      thinking: always
+      max_output_tokens: 2048       # what we send; its settings file sets none
+      system_prompt: You are a helpful assistant.   # added by the makers' code
+    limits:
+      max_audio_seconds: 600        # not from the makers of MOSS-Music, who name none: a collaborator recommends up to
+                                    # 10 minutes for MOSS-Audio, on which it is built
+      audio_first_only: true        # their processor always puts the audio before the text
+    price: none                     # our own GPU
+    sources:
+      - https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Thinking/blob/bd5c62b632c9b0f2ef36717ead22f8041c36a8c6/README.md
+      - https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Thinking/blob/bd5c62b632c9b0f2ef36717ead22f8041c36a8c6/generation_config.json
+      - https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py
+      - https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/moss_music_usage_guide.md
+      - https://github.com/OpenMOSS/MOSS-Audio/issues/21   # the 10 minutes
+    checked: 2026-12-28

@@ -20,7 +20,7 @@ from typing import Any
 
 # Why a model stopped, in the vendors' words. Gemini: FinishReason in the google-genai package
 # 2.17.0. Qwen: finish_reason in the openai package 3.74.1. GPT: IncompleteDetails in the same package,
-# or "completed". Models on our own GPU: flamingo.py and qwen_omni.py.
+# or "completed". Models on our own GPU: flamingo.py, qwen_omni.py and moss_music.py.
 REFUSED_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "content_filter"}
 LENGTH_REASONS = {"MAX_TOKENS", "length", "max_output_tokens"}
 USUAL_REASONS = {"STOP", "stop", "completed"}

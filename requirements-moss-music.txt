@@ -1,0 +1,24 @@
+# Environment for MOSS-Music (GPU machine only). Python 3.12 and FFmpeg 7, as its makers' README says:
+#   conda create -n moss-music python=3.12 -y
+#   conda activate moss-music
+#   conda install -c conda-forge "ffmpeg=7" -y
+#   python -m pip install -r requirements-moss-music.txt
+# Not yet built. Only the four versions its makers ask for are pinned (pyproject.toml at the commit in
+# moss_music.py); the rest is to be pinned from the environment that runs on Cambridge HPC.
+# Without their gradio, which is for their demo page.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+torchcodec==0.9.*
+transformers==4.57.1
+accelerate
+einops
+numpy
+packaging
+PyYAML
+requests
+safetensors
+scipy
+soundfile
+tiktoken
+tqdm
