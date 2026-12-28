@@ -4,6 +4,276 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-28 — MOSS-Music: what its makers say about settings, word for word, and what we use
+
+**Status:** decided before any run; nothing is built yet. The user decided on the two models and on no random sampling
+(2026-12-28). The rest of the table is part of the plan that the user agreed to.
+
+**Models.** `OpenMOSS-Team/MOSS-Music-8B-Instruct` at `bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a`, and
+`OpenMOSS-Team/MOSS-Music-8B-Thinking` at `bd5c62b632c9b0f2ef36717ead22f8041c36a8c6`. Apache 2.0, 18.1 GB each. Apart from the
+weights, their model files and cards are the same, so every quote from the card below holds for both.
+
+| | We use | Where it comes from |
+|---|---|---|
+| Random sampling | off | the makers' usage guide; their two demos turn it on |
+| Longest answer, reasoning included | Instruct 1,024 tokens, Thinking 2,048 | the makers' examples |
+| Time markers | on | every script by the makers |
+| System prompt | "You are a helpful assistant." | added by the makers' code |
+| Program | `transformers` | the makers recommend SGLang |
+
+Quotes were copied on 2026-12-28. Links to files are fixed to one version. Discussions on GitHub can change.
+
+### The settings file says almost nothing
+
+The whole file, the same for both models:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/generation_config.json#L1-L6
+```json
+{
+  "_from_model_config": true,
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "transformers_version": "4.57.1"
+}
+```
+
+It names the tokens that start and end a text. What happens with everything else depends on the program that runs the model:
+- **`transformers` 4.57.1** does not sample, and stops after 20 tokens:
+  https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/generation/configuration_utils.py#L335-L344
+- **SGLang** does sample, at temperature 1.0:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/sglang/python/sglang/srt/entrypoints/openai/protocol.py#L648-L654
+```python
+_DEFAULT_SAMPLING_PARAMS = {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "top_k": -1,
+    "min_p": 0.0,
+    "repetition_penalty": 1.0,
+}
+```
+
+So "no sampling" is not "the vendor's default". In the paper, say whose setting it is.
+
+### Random sampling: the makers do both
+
+**Off, in the usage guide for SGLang.** Temperature 0 means always the most likely next token. All its examples that set a
+temperature use 0, whatever the task. For describing music:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/moss_music_usage_guide.md?plain=1#L113-L118
+```
+"text": "Please give a detailed musical description of this clip.",
+"audio_data": "/path/to/music.wav",
+"sampling_params": {
+  "max_new_tokens": 1024,
+  "temperature": 0.0
+}
+```
+
+For writing down lyrics:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/moss_music_usage_guide.md?plain=1#L128-L133
+```
+"text": "Transcribe the lyrics of this song.",
+"audio_data": "/path/to/song.wav",
+"sampling_params": {
+  "max_new_tokens": 1024,
+  "temperature": 0.0
+}
+```
+
+**On, in `infer.py`**, a small demo for `transformers`:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py#L10-L12
+```python
+TEMPERATURE = 1.0
+TOP_P = 0.8
+TOP_K = 50
+```
+
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py#L45-L50
+```python
+max_new_tokens=1024,
+do_sample=True,
+num_beams=1,
+temperature=TEMPERATURE,
+top_p=TOP_P,
+top_k=TOP_K,
+```
+
+Its task is writing down lyrics. The prompt means "Write down the lyrics of this song":
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py#L32
+```python
+prompt = "转录出这首歌的歌词"
+```
+
+The makers' GitHub page calls it a quick check:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/README.md?plain=1#L363
+```
+For a quick local sanity check without SGLang, simply run:
+```
+
+**On, in `app.py`**, a demo page for any question. It uses SGLang unless told otherwise:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/app.py#L19-L24
+```python
+DEFAULT_MAX_NEW_TOKENS = 1024
+DEFAULT_TEMPERATURE = 1.0
+DEFAULT_TOP_P = 1.0
+DEFAULT_TOP_K = 50
+VIDEO_EXTENSIONS = {".mp4"}
+DEFAULT_BACKEND = "sglang"
+```
+
+Its ready-made question is close to our task. It means "Describe this music in terms of style and tempo, key and harmony,
+instruments, structure and overall emotion":
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/app.py#L18
+```python
+DEFAULT_QUESTION = "请从风格与速度、调性与和声、乐器编配、结构安排以及整体情绪几个方面描述这段音乐。"
+```
+
+**So neither the task nor the program explains the difference** (user's question, 2026-12-28: is sampling only meant for writing
+down lyrics?). Lyrics are asked for with sampling in `infer.py` and without it in the guide. SGLang is used with sampling in
+`app.py` and without it in the guide.
+
+**The only reason they give** is about `infer.py`, in the message of the change that added it (2026-05-09):
+https://github.com/OpenMOSS/MOSS-Music/commit/64cbc02e6d05be2f704ce111bb880e3220f87ad3
+```
+- infer.py: switch default sampling to temperature=1.0, top_p=0.8 (the
+  low-temperature defaults caused poor generations).
+```
+It does not say what was poor, or how low the temperature was. The same change also repaired how `transformers` reads the
+audio (below), so the cause may have been that. Lyrics are also a much longer answer than our JSON.
+
+**For the sister model MOSS-Audio**, a collaborator of the project advised sampling to a user with odd speech transcripts
+(2026-07-10): https://github.com/OpenMOSS/MOSS-Audio/issues/27#issuecomment-4932202392
+> Try `temperature=1.0`, `top_k=50`, and simplify the prompt to just `Transcribe the audio.`
+
+**Which one they used for their own published scores:** we found no statement, in the card, the usage guide, the GitHub
+discussions that we read, or a keyword search of the MOSS-Audio paper (arXiv 2606.01802).
+
+**Decided (user, 2026-12-28): off,** as in the usage guide, which is the makers' documentation and does so for every task. Our other
+open models whose settings file asks for no sampling run in the same way (2026-11-24). In the paper: "We used no random
+sampling, following the makers' usage guide; their demos do sample."
+**Fixed before any run:** if an answer to the three test songs is cut off, repeats itself or is not JSON, we show it to the user and
+consider the values of `infer.py`. Agreement with listeners plays no part in this choice.
+
+### Longest answer
+
+We have to set one, because `transformers` would stop after 20 tokens. The makers use 1,024 for describing music (first quote of the
+usage guide above, and `infer.py`). Where a model reasons first, they use 2,048:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/moss_music_usage_guide.md?plain=1#L245-L254
+```
+    "content": "Please analyze the harmonic structure and emotional progression of this piece."
+  }
+],
+"max_tokens": 2048,
+"temperature": 0.0,
+"separate_reasoning": true,
+"custom_logit_processor": "<processor_str>",
+"custom_params": {
+  "thinking_budget": 50
+}
+```
+
+That request is about a piece of music but has no audio in it, and it also limits the reasoning to 50 tokens, which we do not do.
+An answer that reaches the limit is flagged `cut_off`.
+
+### Time markers
+
+The model was trained with the time written between the pieces of audio:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/README.md?code=true#L134-L137
+```
+Time is a critical dimension in music understanding. To enhance explicit
+temporal awareness, we adopt a **time-marker insertion** strategy during
+pre-training: explicit time tokens are inserted between audio frame
+representations at fixed time intervals to indicate temporal positions.
+```
+
+All the makers' own scripts turn this on. `infer.py`:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/infer.py#L24-L28
+```python
+processor = MossMusicProcessor.from_pretrained(
+    MODEL_PATH,
+    trust_remote_code=True,
+    enable_time_marker=True,
+)
+```
+
+**But the code leaves it off unless asked**, so we have to ask:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/processing_moss_music.py#L142
+```python
+enable_time_marker = kwargs.pop("enable_time_marker", False)
+```
+
+With it on, the model gets the number of seconds after every 2 seconds of audio. Checked on 2026-12-28 with the makers' code:
+a song of 68 seconds takes 850 audio tokens, and 64 more for the times.
+
+### System prompt
+
+The makers' code adds one by itself. We leave it in, as for the Flamingo models:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/processing_moss_music.py#L287-L292
+```python
+"<|im_start|>system\n"
+"You are a helpful assistant.<|im_end|>\n"
+"<|im_start|>user\n"
+"<|audio_bos|><|AUDIO|><|audio_eos|>\n"
+f"{text}<|im_end|>\n"
+"<|im_start|>assistant\n"
+```
+
+### The program: SGLang or `transformers`
+
+The makers recommend SGLang. The model card:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/README.md?code=true#L346-L347
+```
+> To achieve the best generation quality and fully leverage the model's capabilities, we
+> **strongly recommend using SGLang Serving for inference**.
+```
+
+Their GitHub page, about `transformers`:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/README.md?plain=1#L374-L376
+```
+> This Transformers path is mainly for quick verification and debugging.
+> For best generation quality and throughput, please prefer
+> [SGLang Serving](#sglang-serving).
+```
+
+**Why we use `transformers` all the same:** it runs our other open models, so the same code checks the songs and records settings,
+tokens and GPU time. A user had met a fault in it (the same words over and over). It has been repaired, as a collaborator of the
+project wrote on 2026-05-13:
+https://github.com/OpenMOSS/MOSS-Music/issues/1#issuecomment-4438797845
+> Previously, using Hugging Face for inference might have caused some issues, leading to repetitive looping in outputs. The
+> model works fine with SGLang. However, we’ve just fixed the Hugging Face inference, and it should work properly now.
+
+The repair makes `transformers` read a song in pieces of 4 seconds, as SGLang does. **It is only on GitHub:** the file
+`modeling_moss_music.py` beside the weights on Hugging Face is still the old one, so we must not use that.
+
+The versions the makers ask for:
+https://github.com/OpenMOSS/MOSS-Music/blob/fb6f00169c3b6d469c8c22720df949e047aad1e5/pyproject.toml#L31-L34
+```toml
+"torch==2.9.1+cu128",
+"torchaudio==2.9.1+cu128",
+"torchcodec==0.9.*",
+"transformers==4.57.1",
+```
+
+**Their code is not copied into this repository.** The weights are Apache 2.0, but the code on GitHub has no licence file (asked in
+https://github.com/OpenMOSS/MOSS-Music/issues/8, no answer on 2026-12-28). We download it, at
+`fb6f00169c3b6d469c8c22720df949e047aad1e5`.
+
+### Limitations to state in write-ups
+
+- Part of the text that MOSS-Music was trained on was written by models that we also test, or by relatives of them. So when
+  they agree, that is not fully independent evidence:
+https://huggingface.co/OpenMOSS-Team/MOSS-Music-8B-Instruct/blob/bf0bacb6ef934296b3cea5d0dd36b2dfbf719c3a/README.md?code=true#L170-L172
+```
+segmentation, lyrics ASR, metadata cleanup, and ALM-driven caption / query
+generation with models such as Qwen3-Omni, MusicFlamingo, and other
+audio-language models.
+```
+
+- We run it with a program that its makers do not recommend for the best quality.
+- We found no longest song in the makers' documents. For MOSS-Audio, on which MOSS-Music is built, a collaborator recommends audio of up
+  to 10 minutes (2026-06-02): https://github.com/OpenMOSS/MOSS-Audio/issues/21#issuecomment-4599794273
+  > 推荐10分钟以内的音频
+
+  ("Audio of up to 10 minutes is recommended.")
+
 ## 2026-12-26 — The paid Qwen API is now the backend `qwen-closed`
 
 **Status:** in the code.
