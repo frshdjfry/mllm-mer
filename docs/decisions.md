@@ -4,6 +4,28 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2026-12-28 — MOSS-Music on 30 clips, in both orders of the emotions
+
+**Status:** run on a GPU. No setting and no parser rule was changed.
+
+The same 30 EMMA clips as the four other open models had, with the same two prompts: one, and the same one with the nine
+emotions in the opposite order. One answer per clip and prompt, one A100 each, code at `983de22`. The comparison with
+listeners is not part of this repository.
+
+| Model, order of the emotions | Answers | GPU hours | Tokens: input, output (of which reasoning) |
+|---|---|---|---|
+| Instruct, first | 30 `ok`, no repair | 0.118 | 24,772, 2,162 (0) |
+| Thinking, first | 29 `ok`, 1 `cut_off` | 0.242 | 24,772, 16,030 (13,926) |
+| Instruct, reversed | 30 `ok`, no repair | 0.087 | 24,772, 2,099 (0) |
+| Thinking, reversed | 30 `ok`, no repair | 0.167 | 24,772, 15,034 (12,833) |
+
+**The answer that was cut off** (Thinking, first order): the reasoning repeated the same sentences until it reached the
+longest answer, so there are no ratings. It was shown to the user and has not been retried. The rule fixed before any
+run, to consider the makers' sampling values, was about the three test clips. Whether to turn sampling on because of
+this answer is **not decided**, and it stays off meanwhile.
+
+**Format:** all other answers were plain JSON that needed no repair.
+
 ## 2026-12-28 — MOSS-Music: the first run
 
 **Status:** run on a GPU. Nothing in the settings or the parser was changed after it.
