@@ -1,7 +1,7 @@
 # Pinned environment for MOSS-Music (GPU machine only). Python 3.12 and FFmpeg 7, as its makers' README says.
 # The list is what ran the check on Cambridge HPC on 2026-12-28. Without their gradio, which is for their demo page.
 # Install, in this order:
-#   conda create -p <env> --override-channels -c conda-forge python=3.12 "ffmpeg=7" pip -y
+#   conda create -p <env> --override-channels -c conda-forge python=3.12 "ffmpeg=7.1.1" pip -y
 #   python -m pip install -r requirements-moss-music.txt
 #   python -m pip install --no-deps --index-url https://pypi.org/simple torchcodec==0.9.1
 # torchcodec, which reads the songs, is installed on its own to get the CPU version. In one command with the

@@ -102,6 +102,8 @@ class ModelTest(unittest.TestCase):
         modules = {
             "torch": types.SimpleNamespace(__version__="t", version=types.SimpleNamespace(cuda=""), cuda=cuda),
             "transformers": types.SimpleNamespace(__version__="t"),
+            "torchcodec": types.ModuleType("torchcodec"),
+            "torchcodec._core": types.SimpleNamespace(get_ffmpeg_library_versions=lambda: {"ffmpeg_version": "7.1.1"}),
             "src": types.ModuleType("src"),
             "src.audio_io": types.SimpleNamespace(load_audio=load_audio),
             "src.modeling_moss_music": types.SimpleNamespace(MossMusicModel=loaders["MossMusicModel"]),
@@ -134,7 +136,8 @@ class ModelTest(unittest.TestCase):
                 self.assertEqual((passed["max_new_tokens"], passed["audio_input_mask"]), (longest, [False, True]))
                 self.assertEqual(record["settings_used"], {"do_sample": False, "temperature": 1.0, "top_p": 1.0, "top_k": 50,
                                                            "num_beams": 1, "repetition_penalty": 1.0, "max_new_tokens": longest})
-                self.assertEqual(record["moss_music_code"], moss_music.CODE_COMMIT)
+                self.assertEqual((record["moss_music_code"], record["time_markers"], record["ffmpeg"]),
+                                 (moss_music.CODE_COMMIT, True, "7.1.1"))
 
     def test_the_reasoning_is_split_off(self) -> None:
         answer, _, fakes = self.load(THINKING)

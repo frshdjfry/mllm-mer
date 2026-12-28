@@ -35,12 +35,14 @@ def load_model(
     """
     code = makers_code()
     sys.path.insert(0, str(code))  # their package is called "src"
-    from src.audio_io import load_audio
+    from src.audio_io import load_audio  # reads the song with torchcodec, which uses FFmpeg
     from src.modeling_moss_music import MossMusicModel
     from src.processing_moss_music import MossMusicProcessor
+    from torchcodec._core import get_ffmpeg_library_versions
 
-    # Without time markers unless asked, although the model was trained with them.
-    processor = MossMusicProcessor.from_pretrained(name, revision=revision, enable_time_marker=True)
+    # The makers' code leaves time markers off unless asked, although the model was trained with them.
+    time_markers = True
+    processor = MossMusicProcessor.from_pretrained(name, revision=revision, enable_time_marker=time_markers)
     model = MossMusicModel.from_pretrained(name, revision=revision, dtype="auto", device_map="cuda").eval()
     settings = model.generation_config
     end_tokens = settings.eos_token_id if isinstance(settings.eos_token_id, list) else [settings.eos_token_id]
@@ -71,7 +73,8 @@ def load_model(
         }
 
     software = describe_software(model, settings, settings_sent)
-    return answer, {**software, "moss_music_code": CODE_COMMIT}
+    return answer, {**software, "moss_music_code": CODE_COMMIT, "time_markers": time_markers,
+                    "ffmpeg": get_ffmpeg_library_versions()["ffmpeg_version"]}
 
 
 def makers_code() -> Path:

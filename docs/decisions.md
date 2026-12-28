@@ -9,7 +9,8 @@ and give the reason.
 **Status:** run on a GPU. No setting and no parser rule was changed.
 
 The same 30 EMMA clips as the four other open models had, with the same two prompts: one, and the same one with the nine
-emotions in the opposite order. One answer per clip and prompt, one A100 each, code at `983de22`. The comparison with
+emotions in the opposite order. One answer per clip and prompt, one A100 (80 GB) each, at most 19.6 GB of GPU memory
+reserved, code at `983de22`. The comparison with
 listeners is not part of this repository.
 
 | Model, order of the emotions | Answers | GPU hours | Tokens: input, output (of which reasoning) |
@@ -286,6 +287,9 @@ enable_time_marker = kwargs.pop("enable_time_marker", False)
 
 With it on, the model gets the number of seconds after every 2 seconds of audio. Checked on 2026-12-28 with the makers' code:
 a song of 68 seconds takes 850 audio tokens, and 64 more for the times.
+
+**Recorded with each run** in `machine_info.json` (`time_markers`), with the FFmpeg version (`ffmpeg`), since the independent
+review of 2026-12-28. The six runs before it, on 3 and 30 clips, had time markers and FFmpeg 7.1.1, but their files do not say so.
 
 ### System prompt
 

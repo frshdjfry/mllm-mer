@@ -106,9 +106,10 @@ for Music Flamingo and GPT, 30 minutes for Audio Flamingo Next, 40 minutes
 for Qwen3-Omni, 10 minutes for MOSS-Music (its makers name no limit: see `config/models.yaml`), 3 hours for Qwen Omni, 8.4 hours for Gemini.
 
 **No settings are sent.** Temperature, answer length and the rest stay at each model's own
-defaults, listed with their sources in `config/models.yaml`. Two exceptions change how a model answers. MOSS-Music is
-given a longest answer (1,024 tokens for Instruct, 2,048 for Thinking), without which it would stop after 20. And we turn random
-sampling on for Qwen3-Omni Thinking, because Qwen's settings file has the values for it but not the switch
+defaults, listed with their sources in `config/models.yaml`. Three exceptions change how a model answers. MOSS-Music is
+given a longest answer (1,024 tokens for Instruct, 2,048 for Thinking), without which it would stop after 20. It also gets time
+markers, the number of seconds after every 2 seconds of audio: it was trained with them, but its makers' code leaves them off
+unless asked (`docs/decisions.md`, 2026-12-28). And we turn random sampling on for Qwen3-Omni Thinking, because Qwen's settings file has the values for it but not the switch
 (`docs/decisions.md`, 2026-12-25). The others do not: Gemini and GPT are asked for a summary of their reasoning, and for GPT, OpenAI is asked not to keep
 the answers for later use and not to cache the requests, which would cost extra. There is no seed option, because seeds did not make
 answers repeatable; use `trials` to measure how much they vary.
@@ -168,8 +169,9 @@ Then, in the machine config's `setup` lines, set `MOSS_MUSIC_CODE` to that folde
 are in `config/cambridge-hpc.example.yaml`). The job stops if the code is at another commit or has changed files.
 On Cambridge HPC, Instruct and Thinking took 4 and 1 minutes to load, and about 13 seconds per clip.
 
-To make an environment on Cambridge HPC, load the module `miniconda/3` only for `conda create`, and unload it before you
-install the packages: its older libraries stop `git` from working, and `transformers` is installed with `git`.
+To make the environment on Cambridge HPC for Flamingo or Qwen3-Omni, load the module `miniconda/3` only for `conda create`, and
+unload it before you install the packages: its older libraries stop `git` from working, and `transformers` is installed with
+`git`. For MOSS-Music, that module is too old: follow the steps at the top of `requirements-moss-music.txt`.
 
 Copy `config/cambridge-hpc.example.yaml`, fill it in (copies are gitignored), and give it
 with `--machine-config`. It says how to start a job on that computer: `launcher: slurm`
