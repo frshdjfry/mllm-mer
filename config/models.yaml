@@ -85,10 +85,10 @@ models:
   gemini-helium:
     backend: vertex
     model_name: gemini-helium       # no dated snapshot exists
-    tested: false
+    tested: true
     settings_sent:
       include_thoughts: true
-    thoughts_returned: unknown      # not tried yet
+    thoughts_returned: "yes"        # in all 278 answers of 2027-01-01
     documented_defaults:
       temperature: 1.0              # fixed: other values are ignored
       top_p: 0.95                   # fixed
@@ -113,10 +113,10 @@ models:
   gemini-4-carbon:
     backend: vertex
     model_name: gemini-4-carbon     # no dated snapshot exists
-    tested: false
+    tested: true
     settings_sent:
       include_thoughts: true
-    thoughts_returned: unknown      # not tried yet
+    thoughts_returned: "yes"        # in 242 of 278 answers of 2027-01-01. In the other 36 it did not reason at all
     documented_defaults:
       temperature: 1.0              # fixed: other values are ignored
       top_p: 0.95                   # fixed
