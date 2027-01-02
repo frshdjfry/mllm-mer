@@ -131,6 +131,23 @@ class LabelTest(unittest.TestCase):
         self.check("{'joy': 7, 'joy': 8}", "unexpected", "given more than once: joy")
         self.check("{'joy': 7} I hope this helps!", "unexpected", "not JSON, or other text around it")
 
+    def test_a_list_that_holds_one_answer_is_opened(self) -> None:
+        # Qwen3.8-Omni-Flash, November 2026, with its JSON mode on.
+        for text, repairs in (('[{"joy": 7}]', "list"), ('```json\n[{"joy": 7}]\n```', "code_block+list"),
+                              ("[{'joy': 7}]", "single_quotes+list")):
+            self.assertEqual(self.check(text, "ok", repairs=repairs).values, {"joy": 7})
+        self.check('[{"in_love": 7}]', "ok", repairs="list+field_name", schema={"in love": "number"})
+        # Then checked like any other answer.
+        both = {"joy": "number", "power": "number"}
+        self.assertEqual(self.check('[{"joy": 7}]', "incomplete", "missing: power", "list", both).values, {"joy": 7})
+        self.check('[{"joy": "7"}]', "incomplete", 'wrong type: joy ("7")', "list")
+        self.check("[{}]", "empty", "{}", "list")
+
+    def test_any_other_list_is_not_opened(self) -> None:
+        for text, items in (('[{"joy": 7}, {"joy": 8}]', 2), ('[{"joy": 7}, {"joy": 7}]', 2), ('[{"joy": 7}, "Fast."]', 2),
+                            ("[7]", 1), ('["joy"]', 1), ("[null]", 1), ("[[]]", 1), ('[[{"joy": 7}]]', 1)):
+            self.assertEqual(self.check(text, "unexpected", f"a list of {items}, not one answer").values, {})
+
     def test_empty(self) -> None:
         self.check("", "empty", "no text")
         self.check(" \n", "empty", "no text")
@@ -200,7 +217,6 @@ class LabelTest(unittest.TestCase):
         around = "not JSON, or other text around it"
         for text, note in (('Here are my ratings:\n```json\n{"joy": 7}\n```', around), ('{"joy": 7} I hope this helps!', around),
                            ("I would say 7.", around), ('{"joy": 7', around), ('{"joy": NaN}', "NaN is not JSON"),
-                           ('[{"joy": 7}]', "a list of 1, not one answer"),
                            ('{"joy": 7, "joy": 8}', "given more than once: joy"),
                            ("7", "JSON, but not an object with fields")):
             self.assertEqual(self.check(text, "unexpected", note).values, {})

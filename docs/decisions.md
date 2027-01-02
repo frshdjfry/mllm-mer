@@ -4,6 +4,30 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2027-01-02 — A list that holds one answer is opened
+
+**Status:** decided by the user. **Deviation:** it reverses the removal of `list` in "An answer is only repaired in ways that
+models we run now need" (2026-12-24).
+
+**Decision.** A fourth repair, `list`, the same for every model and counted in `repairs`: a JSON list that holds exactly one
+object is opened, and the object is then checked like any other answer. So it is `ok` only if every field is there with the
+right type. An empty list is still `empty`. A list of two or more, or of one thing that is not an object, is still
+`unexpected`, because we cannot tell what is meant. No value is changed, and `raw_answer` keeps what the model wrote.
+
+**Why.**
+- All 27 such answers so far came from Qwen 3.8 Omni Flash in November 2026, with its JSON mode on. The repair was removed
+  because we no longer use that mode. But we still run that model, and it may answer like this again.
+- Each of the 27 lists holds exactly one complete answer, so there is only one way to read it.
+- It is better to set the rule before the full runs of this model than after seeing its answers. The rule looks only at the
+  format, so it cannot favour one rating over another.
+
+**Consequence for retries.** If such an answer is complete, it is now `ok`, so it is not sent again.
+
+**Effect on earlier results.** We read the 13,147 different answers saved on the user's Mac with the old and the new code. 27
+changed, all from `unexpected` to `ok`: the 27 above. Each now has exactly the fields and values that the model wrote. Two
+answers of a Qwen retry could not be compared, because their prompt file is not beside them, but neither is a list. Nor is
+any of the 552 answers that are only on Cambridge HPC. Tables that exist already were not made again.
+
 ## 2027-01-02 — Underscores and spaces in a field name are the same
 
 **Status:** decided by the user. **Deviation:** decided after three answers of Gemini 3.5 Flash-Lite had failed, and after their

@@ -3,7 +3,7 @@
     raw_output.jsonl, one line          ->  read_answer   ->  Answer
     rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
 
-The labels and the three repairs are the same for every model, and are defined in
+The labels and the four repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
@@ -178,9 +178,9 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 
 
 def read_json(text: str) -> tuple[Any, str]:
-    """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON.
+    """The JSON in an answer, after at most three repairs, and which ones. ValueError if it is not JSON.
 
-    Like match_names, both are for answers that models of ours really gave. Anything else is flagged, not guessed.
+    Like match_names, all are for answers that models of ours really gave. Anything else is flagged, not guessed.
     """
     repairs = []
     text = text.strip()
@@ -200,6 +200,9 @@ def read_json(text: str) -> tuple[Any, str]:
         raise ValueError("not JSON, or other text around it") from None
     except RecursionError:  # e.g. a model that repeats "[" until its length limit
         raise ValueError("too many brackets inside each other to read") from None
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+        content = content[0]
+        repairs.append("list")
     return content, "+".join(repairs) or "none"
 
 

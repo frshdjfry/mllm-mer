@@ -29,7 +29,7 @@ Each row has one label: the first in this list that fits.
 | `cut_off` | The model reached its length limit, and the answer is not `ok`. |
 | `empty` | No text (reasoning alone is not an answer), `[]` or `{}`. |
 | `incomplete` | An answer was read, but a field is missing or has the wrong type. `note` says which. |
-| `unexpected` | Anything else, e.g. text around the JSON, or a list. |
+| `unexpected` | Anything else, e.g. text around the JSON, or a list of several answers. |
 
 **`unexpected` is a flag for a person.** The answer is kept in `raw_answer` and named on screen,
 and no code tries to rescue it. If one kind becomes common, we decide on one rule for every
@@ -66,14 +66,15 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 
 ## `repairs`: what was put right before reading
 
-The same three repairs for every model. They change the wrapping, the quotes or a field's name, never a value. Each is there because a
-model we run now really answered like that.
+The same four repairs for every model. They change the wrapping, the quotes or a field's name, never a value. Each is there because a
+model we run now really answered like that (`list`: only in November 2026, in a mode we no longer use).
 
 | `repairs` | Meaning |
 |---|---|
 | `none` | Read as it was, or there was nothing to read. |
 | `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
 | `single_quotes` | The answer was not JSON, and had single quotes where JSON needs double ones, e.g. `{'joy': 7}`. They were swapped. Not tried if there is a double quote anywhere in the answer. |
+| `list` | The answer was a list holding exactly one object, e.g. `[{"joy": 7}]`. The object was taken out. Not done if the list holds anything else, or more than one thing. |
 | `field_name` | A field had underscores where the prompt file has spaces, or the reverse, e.g. `in_love` for `in love`. It got the name in the prompt file. Not done if the answer also has the right name, or if more than one name fits. |
 | joined with `+`, e.g. `code_block+field_name` | More than one. |
 
