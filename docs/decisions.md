@@ -24,7 +24,8 @@ what the model wrote.
 
 **Effect on earlier results.** We read the 13,147 different answers saved on the user's Mac with the old and the new code. 32 changed, all from
 `incomplete` to `ok`, none in a value: the three above, one of their retries, and 28 of the original Music Flamingo checkpoint
-(November 2026, `joyful activation`). Answers that are only on Cambridge HPC were not checked.
+(November 2026, `joyful activation`). On Cambridge HPC (1,005 answers, checked after the code was committed), only answers of
+that checkpoint changed: the same 28 and 2 more. None of the six open models we run now is affected.
 
 ## 2026-12-28 — MOSS-Music on 30 clips, in both orders of the emotions
 
