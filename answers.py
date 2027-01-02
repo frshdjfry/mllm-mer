@@ -3,7 +3,7 @@
     raw_output.jsonl, one line          ->  read_answer   ->  Answer
     rejected_requests.jsonl, one line   ->  read_failure  ->  Answer
 
-The labels and the two repairs are the same for every model, and are defined in
+The labels and the three repairs are the same for every model, and are defined in
 docs/results-table.md. Only where a vendor puts things differs: the reasoning, the token
 counts and the reason for a refusal.
 
@@ -156,6 +156,9 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
         content, repairs, problem = None, "none", str(error)
 
     fields = content if isinstance(content, dict) else {}
+    respelt = match_names(fields, response_schema)
+    if respelt != fields:
+        fields, repairs = respelt, "field_name" if repairs == "none" else f"{repairs}+field_name"
     wrong = check_fields(fields, response_schema)
     if fields and not wrong:
         return "ok", "", repairs, fields
@@ -177,7 +180,7 @@ def label(text: str, finish_reason: str, response_schema: dict[str, Any]) -> tup
 def read_json(text: str) -> tuple[Any, str]:
     """The JSON in an answer, after at most two repairs, and which ones. ValueError if it is not JSON.
 
-    Both repairs are for answers that models of ours really gave. Anything else is flagged, not guessed.
+    Like match_names, both are for answers that models of ours really gave. Anything else is flagged, not guessed.
     """
     repairs = []
     text = text.strip()
@@ -217,6 +220,23 @@ def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def not_a_number(constant: str) -> None:
     """Python accepts NaN and Infinity, which are not JSON."""
     raise ValueError(f"{constant} is not JSON")
+
+
+def match_names(fields: dict[str, Any], response_schema: dict[str, Any]) -> dict[str, Any]:
+    """The same fields and values, with "in_love" called "in love" if that is the name in the prompt file, or the reverse.
+
+    Only underscores and spaces count as the same. Only where the right name is missing and one name fits:
+    otherwise we cannot tell which was meant, and nothing is changed.
+    """
+    def same(one: str, other: str) -> bool:
+        return one.replace("_", " ") == other.replace("_", " ")
+
+    respelt = {}
+    for written, value in fields.items():
+        meant = [name for name in response_schema if same(name, written)]
+        rivals = [name for name in fields if same(name, written)]
+        respelt[meant[0] if len(meant) == len(rivals) == 1 else written] = value
+    return respelt
 
 
 def check_fields(fields: dict[str, Any], response_schema: dict[str, Any]) -> str:
