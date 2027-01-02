@@ -6,7 +6,7 @@ to every model:
 
 | Model | Runs on | Names in `config/models.yaml` |
 |---|---|---|
-| Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite` |
+| Gemini | Google Cloud (Vertex AI), as a batch job | `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium`, `gemini-4-carbon`, `gemini-3.5-flash-lite` |
 | GPT | OpenAI, as a batch job | `gpt-6.3-astra` |
 | Qwen Omni | Alibaba Cloud (Model Studio), one request at a time | `qwen3.5-omni-plus-2026-03-15`, `qwen3.8-omni-flash` |
 | Music Flamingo, Audio Flamingo Next | a GPU of your own, directly or through Slurm | `music-flamingo-2601-hf`, `audio-flamingo-next-hf` |

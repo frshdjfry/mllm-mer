@@ -149,6 +149,39 @@ class LabelTest(unittest.TestCase):
         both = {"joy": "number", "power": "number"}
         self.assertEqual(self.check('{"joy": 7}', "incomplete", "missing: power", schema=both).values, {"joy": 7})
 
+    def test_underscores_and_spaces_in_a_field_name_are_the_same(self) -> None:
+        # Gemini 3.5 Flash-Lite, 2027-01-01: "in_love" for "in love". The original Music Flamingo did the opposite.
+        for asked, written in (("in love", "in_love"), ("feel like dancing", "feel_like_dancing"),
+                               ("feel like dancing", "feel_like dancing"), ("joyful_activation", "joyful activation")):
+            answer = self.check(json.dumps({written: 7}), "ok", repairs="field_name", schema={asked: "number"})
+            self.assertEqual((answer.values, answer.extra_fields), ({asked: 7}, {}))
+        schema = {"joy": "number", "in love": "number"}
+        answer = self.check('```json\n{"joy": 3, "in_love": 7, "file_id": "guess"}\n```', "ok", repairs="code_block+field_name", schema=schema)
+        self.assertEqual((answer.values, answer.extra_fields), ({"joy": 3, "in love": 7}, {"file_id": "guess"}))
+
+    def test_a_field_name_put_right_does_not_hide_another_problem(self) -> None:
+        schema = {"joy": "number", "in love": "number"}
+        self.check('{"in_love": 7}', "incomplete", "missing: joy", "field_name", schema)
+        self.check('{"joy": 3, "in_love": "7"}', "incomplete", 'wrong type: in love ("7")', "field_name", schema)
+
+    def test_other_field_names_are_never_guessed(self) -> None:
+        for written in ("In_love", "in-love", "inlove", "in__love", " in love", "love", "in_loves"):
+            answer = self.check(json.dumps({written: 7}), "incomplete", "missing: in love", schema={"in love": "number"})
+            self.assertEqual((answer.values, answer.extra_fields), ({}, {written: 7}))
+        # Gemini 4 Carbon, 2027-01-01: an invented field next to the right one.
+        answer = self.check('{"energetic": 4, "getic": 3}', "ok", schema={"energetic": "number"})
+        self.assertEqual((answer.values, answer.extra_fields), ({"energetic": 4}, {"getic": 3}))
+
+    def test_a_field_name_that_could_mean_two_things_is_left_alone(self) -> None:
+        # Both spellings in one answer: the one we asked for counts, and the other stays an extra field.
+        both = self.check('{"in love": 7, "in_love": 8}', "ok", schema={"in love": "number"})
+        self.assertEqual((both.values, both.extra_fields), ({"in love": 7}, {"in_love": 8}))
+        # Two wrong spellings of one field.
+        two = self.check('{"a_b c": 7, "a b_c": 8}', "incomplete", "missing: a b c", schema={"a b c": "number"})
+        self.assertEqual((two.values, two.extra_fields), ({}, {"a_b c": 7, "a b_c": 8}))
+        # Two fields of ours that differ only in this way.
+        self.check('{"a_b c": 7}', "incomplete", "missing: a b c, a_b_c", schema={"a b c": "number", "a_b_c": "number"})
+
     def test_types(self) -> None:
         for kind, right, wrong in (("number", ["7", "7.5", "-1"], ['"71"', "null", "true", "1e999", "[7]"]),
                                    ("integer", ["7", "7.0"], ["7.5", '"7"', "false"]),

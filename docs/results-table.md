@@ -66,7 +66,7 @@ Every row that is not `ok` has a note. An `ok` row has one only if two answers c
 
 ## `repairs`: what was put right before reading
 
-The same two repairs for every model. They change the wrapping or the quotes, never a value. Each is there because a
+The same three repairs for every model. They change the wrapping, the quotes or a field's name, never a value. Each is there because a
 model we run now really answered like that.
 
 | `repairs` | Meaning |
@@ -74,7 +74,8 @@ model we run now really answered like that.
 | `none` | Read as it was, or there was nothing to read. |
 | `code_block` | The whole answer was inside a code block: a line with three backticks before and after it. Those lines were taken off. |
 | `single_quotes` | The answer was not JSON, and had single quotes where JSON needs double ones, e.g. `{'joy': 7}`. They were swapped. Not tried if there is a double quote anywhere in the answer. |
-| `code_block+single_quotes` | Both. |
+| `field_name` | A field had underscores where the prompt file has spaces, or the reverse, e.g. `in_love` for `in love`. It got the name in the prompt file. Not done if the answer also has the right name, or if more than one name fits. |
+| joined with `+`, e.g. `code_block+field_name` | More than one. |
 
 ## Columns
 
@@ -111,8 +112,8 @@ model we run now really answered like that.
 | `raw_answer` | The model's answer exactly as it wrote it, without the reasoning. |
 | `reasoning` | Qwen and MOSS-Music: their reasoning (of the open models, only the two called Thinking have any, and MOSS-Music's not for every song). Gemini and GPT: a summary of it; GPT gives none if it did not reason. Can quote lyrics: **remove this column before sharing the table.** |
 
-**Field names** must be exactly those of the prompt file. Any other name, such as `joyful activation` for
-`joyful_activation`, goes to `extra_fields`, and the row is `incomplete`.
+**Field names** must be those of the prompt file; only underscores and spaces count as the same (`field_name`, above). Any
+other name, such as `Joy` for `joy`, goes to `extra_fields`, and if a field is then missing, the row is `incomplete`.
 
 ## Retries
 

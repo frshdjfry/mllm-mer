@@ -4,6 +4,29 @@ Dated record of analysis decisions and the reasons for them. Record each decisio
 before looking at the results it affects. Mark any later change as a deviation
 and give the reason.
 
+## 2027-01-02 — Underscores and spaces in a field name are the same
+
+**Status:** decided by the user. **Deviation:** decided after three answers of Gemini 3.5 Flash-Lite had failed, and after their
+ratings had been seen. It adds to "An answer is only repaired in ways that models we run now need" (2026-12-24).
+
+**Decision.** A third repair, `field_name`, the same for every model and counted in `repairs`: a field called `in_love` is read
+as `in love` if that is the name in the prompt file, or the reverse. Nothing else counts as the same: no capitals, hyphens or
+similar words. Nothing is changed if the answer also has the right name, or if more than one name fits. `raw_answer` keeps
+what the model wrote.
+
+**Why.**
+- In the first EMMA run with 45 terms, 3 of Flash-Lite's 266 answers had every rating, but underscores in the five terms of more than one
+  word. They were labelled `incomplete`. Asked once more, one of the three did it again.
+- The words are the same, so there is only one field each can mean. The rule looks only at names, so it cannot favour one
+  rating over another.
+
+**Consequence for retries.** A first answer that is now `ok` counts, and the retry's answer is no longer used.
+
+**Effect on earlier results.** We read the 13,147 different answers saved on the user's Mac with the old and the new code. 32 changed, all from
+`incomplete` to `ok`, none in a value: the three above, one of their retries, and 28 of the original Music Flamingo checkpoint
+(November 2026, `joyful activation`). On Cambridge HPC (1,005 answers, checked after the code was committed), only answers of
+that checkpoint changed: the same 28 and 2 more. None of the six open models we run now is affected.
+
 ## 2026-12-28 — MOSS-Music on 30 clips, in both orders of the emotions
 
 **Status:** run on a GPU. No setting and no parser rule was changed.

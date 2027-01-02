@@ -82,6 +82,62 @@ models:
       - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
     checked: 2026-12-18
 
+  gemini-helium:
+    backend: vertex
+    model_name: gemini-helium       # no dated snapshot exists
+    tested: true
+    settings_sent:
+      include_thoughts: true
+    thoughts_returned: "yes"        # in all 278 answers of 2027-01-01
+    documented_defaults:
+      temperature: 1.0              # fixed: other values are ignored
+      top_p: 0.95                   # fixed
+      top_k: 64                     # fixed
+      thinking: HIGH
+      max_output_tokens: 65536      # per answer, thinking included (the model page's 1,048,576 is the overall limit)
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 30240      # "approximately 8.4 hours"
+    price:
+      sent_as: batch                  # half the standard price; for the location "global"
+      input_text: 0.75
+      input_audio: 0.75
+      output: 3.75
+      source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+      checked: 2027-01-01
+    sources:
+      - https://docs.cloud.google.com/gemini/platform/models/gemini/helium
+      - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
+    checked: 2027-01-01
+
+  gemini-4-carbon:
+    backend: vertex
+    model_name: gemini-4-carbon     # no dated snapshot exists
+    tested: true
+    settings_sent:
+      include_thoughts: true
+    thoughts_returned: "yes"        # in 242 of 278 answers of 2027-01-01. In the other 36 it did not reason at all
+    documented_defaults:
+      temperature: 1.0              # fixed: other values are ignored
+      top_p: 0.95                   # fixed
+      top_k: 64                     # fixed
+      thinking: MEDIUM              # less than HIGH, the default of Helium and Neon: keep in mind when comparing them
+      max_output_tokens: 65536      # per answer, thinking included (the model page's 1,048,576 is the overall limit)
+      system_prompt: unknown
+    limits:
+      max_audio_seconds: 30240      # "approximately 8.4 hours"
+    price:
+      sent_as: batch                  # half the standard price; for the location "global"
+      input_text: 2.00
+      input_audio: 2.00
+      output: 10.00
+      source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+      checked: 2027-01-01
+    sources:
+      - https://docs.cloud.google.com/gemini/platform/models/gemini/4-carbon
+      - https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
+    checked: 2027-01-01
+
   gemini-3.5-flash-lite:
     backend: vertex
     model_name: gemini-3.5-flash-lite   # no dated snapshot exists
